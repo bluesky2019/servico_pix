@@ -7,6 +7,7 @@ name = "servico-pix"
 version = "0.1.0"
 description = "Simulação didática de um fluxo Pix com três caminhos: chamada direta (síncrona), Kafka (assíncrono) e IA (probabilística). Python + Oracle."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.115",

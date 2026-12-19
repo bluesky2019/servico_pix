@@ -142,4 +142,7 @@ docs/               diagrama e pesquisa
 - Schema Registry (Avro/Protobuf) e versionamento de eventos.
 - Testes de integração com `testcontainers` (Oracle + Kafka).
 - Métricas, tracing (OpenTelemetry) e avaliação contínua do modelo.
-- Escolher uma licença para o repositório.
+
+## Licença
+
+Este projeto está licenciado sob a licença [MIT](LICENSE).
