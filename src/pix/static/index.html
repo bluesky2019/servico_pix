@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serviço Pix · painel de simulação</title>
+<style>
+  :root {
+    --paper: #f5f3ee; --card: #fffdf9; --ink: #16191f; --muted: #5d6470; --line: #e2ded4;
+    --sync: #1d4ed8; --sync-bg: #e8eefc;
+    --stream: #0f766e; --stream-bg: #e1f3f0;
+    --ai: #a15c07; --ai-bg: #fbf0dc;
+    --bad: #b42318; --ok: #137a3f;
+    --radius: 14px;
+    font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #111317; --card: #181b21; --ink: #eceef2; --muted: #9aa3b2; --line: #2a2f38;
+      --sync-bg: #172447; --stream-bg: #11302d; --ai-bg: #3a2a0c; --sync: #8fb0ff; --stream: #5fd0c3; --ai: #f2b45a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 40px 24px 72px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 28px; }
+  h1 { font-size: clamp(1.5rem, 2.6vw, 2rem); letter-spacing: -0.02em; margin: 0; font-weight: 650; }
+  .sub { color: var(--muted); margin: 4px 0 0; font-size: .95rem; }
+  .live { font-size: .8rem; color: var(--muted); display: inline-flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .dot.off { background: var(--bad); }
+  @media (prefers-reduced-motion: no-preference) { .dot:not(.off) { animation: pulse 2s ease-in-out infinite; } }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  .lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-bottom: 36px; }
+  .lane { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; position: relative; }
+  .lane::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 3px; border-radius: 3px; background: var(--c); }
+  .lane.ai { border-style: dashed; }
+  .tag { font: 600 .72rem/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .04em; color: var(--c); background: var(--bg);
+         padding: 5px 8px; border-radius: 6px; display: inline-block; }
+  .lane h2 { font-size: 1.05rem; margin: 12px 0 2px; font-weight: 600; }
+  .lane p { margin: 0 0 14px; color: var(--muted); font-size: .88rem; }
+  .big { font-size: 2.1rem; font-weight: 650; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+  .big small { font-size: .8rem; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 6px; }
+  .mini { color: var(--muted); font-size: .82rem; margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+  section { margin-top: 12px; }
+  h3 { font-size: 1.05rem; margin: 0 0 12px; font-weight: 600; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+  th { text-align: left; font-weight: 600; font-size: .74rem; letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
+       padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  td { padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .78rem; color: var(--muted); }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .74rem; font-weight: 600; }
+  .pill.ok { background: #dcf5e6; color: var(--ok); } .pill.bad { background: #fde4e1; color: var(--bad); }
+  .pill.HIGH { background: #fde4e1; color: var(--bad); } .pill.MEDIUM { background: var(--ai-bg); color: var(--ai); }
+  .empty { padding: 28px 16px; text-align: center; color: var(--muted); }
+  .grid2 { display: grid; gap: 24px; grid-template-columns: 1fr; }
+  @media (min-width: 960px) { .grid2 { grid-template-columns: 1fr 1fr; } }
+  button { font: inherit; font-size: .8rem; font-weight: 600; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--card); color: var(--ink); cursor: pointer; transition: background .15s, border-color .15s; }
+  button:hover { background: var(--paper); border-color: var(--muted); }
+  button:focus-visible { outline: 3px solid var(--sync); outline-offset: 2px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .note { margin-top: 28px; font-size: .82rem; color: var(--muted); }
+  .scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Serviço Pix</h1>
+      <p class="sub">Simulação didática: três caminhos, uma decisão auditável.</p>
+    </div>
+    <span class="live" role="status" aria-live="polite"><span class="dot" id="dot"></span><span id="liveText">conectando…</span></span>
+  </header>
+
+  <div class="lanes" aria-label="Resumo dos três caminhos">
+    <article class="lane" style="--c:var(--sync);--bg:var(--sync-bg)">
+      <span class="tag">// síncrono</span>
+      <h2>Chamada direta</h2><p>O cliente espera: saldo, débito, resposta.</p>
+      <div class="big" id="sSettled">–<small>liquidados</small></div>
+      <div class="mini"><span id="sRejected">–</span> rejeitados</div>
+    </article>
+    <article class="lane" style="--c:var(--stream);--bg:var(--stream-bg)">
+      <span class="tag">// assíncrono</span>
+      <h2>Kafka</h2><p>O evento vira extrato, push, PLD e antifraude.</p>
+      <div class="big" id="sLedger">–<small>lançamentos</small></div>
+      <div class="mini"><span id="sNotif">–</span> notificações · <span id="sAml">–</span> PLD · <span id="sOutbox">–</span> no outbox</div>
+    </article>
+    <article class="lane ai" style="--c:var(--ai);--bg:var(--ai-bg)">
+      <span class="tag">// probabilístico</span>
+      <h2>IA propõe, regra decide</h2><p>Nenhum bloqueio automático: só alerta para revisão.</p>
+      <div class="big" id="sAlerts">–<small>para revisar</small></div>
+      <div class="mini"><span id="sDecisions">–</span> decisões auditadas</div>
+    </article>
+  </div>
+
+  <div class="grid2">
+    <section aria-labelledby="hPay">
+      <h3 id="hPay">Pagamentos recentes</h3>
+      <div class="panel scroll"><table>
+        <thead><tr><th>Situação</th><th>Chave</th><th class="num">Valor (R$)</th></tr></thead>
+        <tbody id="payBody"><tr><td colspan="3" class="empty">Carregando…</td></tr></tbody>
+      </table></div>
+    </section>
+    <section aria-labelledby="hAl">
+      <h3 id="hAl">Alertas de risco</h3>
+      <div class="panel scroll"><table>
+        <thead><tr><th>Prioridade</th><th>Motivos</th><th class="num">Score</th><th>Revisão</th></tr></thead>
+        <tbody id="alBody"><tr><td colspan="4" class="empty">Carregando…</td></tr></tbody>
+      </table></div>
+    </section>
+  </div>
+  <p class="note">Simulação com dados sintéticos. Sem ligação com o Banco Central, o SPI ou qualquer instituição real.</p>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 });
+const REASONS = { R_HIGH_VALUE: "valor alto", R_VELOCITY: "rajada de pagamentos", M_SCORE_HIGH: "modelo: muito atípico",
+                  M_SCORE_REVIEW: "modelo: atípico", AI_DISABLED: "modelo desligado" };
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function row(cells) { const tr = document.createElement("tr"); cells.forEach((c) => tr.appendChild(c)); return tr; }
+function td(content, cls) { const c = el("td", cls); if (content instanceof Node) c.appendChild(content); else c.textContent = content; return c; }
+
+async function resolveAlert(id, decision) {
+  const analyst = "analista.demo";
+  const r = await fetch(`/alerts/${id}/resolve`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, analyst }) });
+  if (r.ok) refresh();
+}
+
+function renderPayments(items) {
+  const body = $("payBody"); body.replaceChildren();
+  if (!items.length) { body.appendChild(row([Object.assign(td("Nenhum pagamento ainda. Rode “pix simulate”."), { colSpan: 3, className: "empty" })])); return; }
+  items.forEach((p) => {
+    const ok = p.status === "ACSC";
+    const pill = el("span", "pill " + (ok ? "ok" : "bad"), ok ? "Liquidado" : "Rejeitado");
+    const first = el("div"); first.appendChild(pill);
+    if (p.reason) first.appendChild(el("div", "mono", p.reason));
+    body.appendChild(row([td(first), td(p.payee_key, "mono"), td(fmt.format(Number(p.amount)), "num")]));
+  });
+}
+
+function renderAlerts(items) {
+  const body = $("alBody"); body.replaceChildren();
+  if (!items.length) { body.appendChild(row([Object.assign(td("Sem alertas."), { colSpan: 4, className: "empty" })])); return; }
+  items.forEach((a) => {
+    const rev = el("div");
+    if (a.review_status === "PENDING_REVIEW") {
+      const box = el("div", "actions");
+      [["CONFIRMED_FRAUD", "Fraude"], ["FALSE_POSITIVE", "Falso positivo"]].forEach(([d, label]) => {
+        const b = el("button", null, label); b.type = "button";
+        b.setAttribute("aria-label", `${label}: alerta ${a.id}`); b.onclick = () => resolveAlert(a.id, d); box.appendChild(b);
+      });
+      rev.appendChild(box);
+    } else rev.appendChild(el("span", "mono", a.review_status === "CONFIRMED_FRAUD" ? "fraude confirmada" : "falso positivo"));
+    const why = el("div"); why.appendChild(document.createTextNode((a.reasons || []).map((r) => REASONS[r] || r).join(", ")));
+    if (a.summary) why.appendChild(el("div", "mono", a.summary));
+    body.appendChild(row([td(el("span", "pill " + a.priority, a.priority === "HIGH" ? "Alta" : "Média")), td(why),
+      td(a.risk_score == null ? "n/d" : a.risk_score.toFixed(2), "num"), td(rev)]));
+  });
+}
+
+async function refresh() {
+  try {
+    const [stats, pays, als] = await Promise.all(["/stats", "/payments?limit=12", "/alerts?limit=12"].map((u) => fetch(u).then((r) => r.json())));
+    const set = (id, v) => { $(id).firstChild.textContent = v; };
+    set("sSettled", stats.payments_settled); set("sLedger", stats.ledger_entries); set("sAlerts", stats.alerts_pending);
+    $("sRejected").textContent = stats.payments_rejected; $("sNotif").textContent = stats.notifications;
+    $("sAml").textContent = stats.aml_flags; $("sOutbox").textContent = stats.outbox_pending; $("sDecisions").textContent = stats.ai_decisions;
+    renderPayments(pays); renderAlerts(als);
+    $("dot").classList.remove("off"); $("liveText").textContent = "atualizado " + new Date().toLocaleTimeString("pt-BR");
+  } catch (e) { $("dot").classList.add("off"); $("liveText").textContent = "sem conexão com a API"; }
+}
+refresh(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

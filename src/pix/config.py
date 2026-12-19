@@ -1,0 +1,67 @@
+"""Configuração por variáveis de ambiente (12-factor)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from decimal import Decimal
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    return default if raw is None else raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Infra
+    backend: str = "oracle"  # "oracle" | "memory" (memory só para testes e demo)
+    oracle_user: str = "pix"
+    oracle_password: str = "pix_dev_pwd"
+    oracle_dsn: str = "localhost:1521/FREEPDB1"
+    db_call_timeout_ms: int = 3000  # teto de espera do ramo síncrono
+    kafka_bootstrap: str = "localhost:9092"
+    topic: str = "pix.payments"
+    dlt_topic: str = "pix.payments.dlt"
+
+    # Domínio (valores ilustrativos de simulação, não são regras oficiais)
+    ispb: str = "99999999"
+    timezone: str = "America/Sao_Paulo"
+    night_start_hour: int = 20
+    night_end_hour: int = 6
+    night_limit: Decimal = Decimal("1000.00")
+
+    # Ramo de IA + política determinística
+    ai_enabled: bool = True  # kill switch do modelo
+    llm_summary_enabled: bool = False  # resumo por LLM é opcional
+    anthropic_model: str = "claude-sonnet-5-5"
+    review_threshold: float = 0.60
+    high_threshold: float = 0.85
+    high_value: Decimal = Decimal("50000.00")
+    velocity_limit: int = 5  # pagamentos liquidados nos últimos 10 min
+    aml_threshold: Decimal = Decimal("50000.00")
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        d = cls()
+        return cls(
+            backend=os.getenv("PIX_BACKEND", d.backend),
+            oracle_user=os.getenv("ORACLE_USER", d.oracle_user),
+            oracle_password=os.getenv("ORACLE_PASSWORD", d.oracle_password),
+            oracle_dsn=os.getenv("ORACLE_DSN", d.oracle_dsn),
+            db_call_timeout_ms=int(os.getenv("DB_CALL_TIMEOUT_MS", d.db_call_timeout_ms)),
+            kafka_bootstrap=os.getenv("KAFKA_BOOTSTRAP", d.kafka_bootstrap),
+            topic=os.getenv("PIX_TOPIC", d.topic),
+            dlt_topic=os.getenv("PIX_DLT_TOPIC", d.dlt_topic),
+            ispb=os.getenv("PIX_ISPB", d.ispb),
+            timezone=os.getenv("PIX_TZ", d.timezone),
+            night_limit=Decimal(os.getenv("PIX_NIGHT_LIMIT", str(d.night_limit))),
+            ai_enabled=_bool("AI_ENABLED", d.ai_enabled),
+            llm_summary_enabled=_bool("LLM_SUMMARY_ENABLED", d.llm_summary_enabled),
+            anthropic_model=os.getenv("ANTHROPIC_MODEL", d.anthropic_model),
+            review_threshold=float(os.getenv("AI_REVIEW_THRESHOLD", d.review_threshold)),
+            high_threshold=float(os.getenv("AI_HIGH_THRESHOLD", d.high_threshold)),
+            high_value=Decimal(os.getenv("POLICY_HIGH_VALUE", str(d.high_value))),
+            velocity_limit=int(os.getenv("POLICY_VELOCITY_LIMIT", d.velocity_limit)),
+            aml_threshold=Decimal(os.getenv("AML_THRESHOLD", str(d.aml_threshold))),
+        )

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" font-family="Arial, Helvetica, sans-serif">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1a1033"/><stop offset="1" stop-color="#3b1a5e"/></linearGradient>
+<marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c4a6ff"/></marker></defs>
+<rect width="960" height="560" fill="url(#g)"/>
+<text x="30" y="42" font-family="monospace" font-size="20" fill="#c4a6ff">// QUANDO USAR O QUÊ NO BANCO: exemplo Pix</text>
+<rect x="30" y="200" width="170" height="130" rx="14" fill="#4b2a7a" stroke="#c4a6ff"/>
+<text x="115" y="238" text-anchor="middle" font-family="monospace" font-size="14" fill="#c4a6ff">// serviço</text>
+<text x="115" y="272" text-anchor="middle" font-size="26" font-weight="bold" fill="#fff">Pix</text>
+<text x="115" y="300" text-anchor="middle" font-size="14" fill="#e6d9ff">(envio pelo app)</text>
+<path d="M200 265 H240 M240 105 V420 M240 105 H270 M240 255 H270 M240 420 H270" stroke="#c4a6ff" stroke-width="2" fill="none"/>
+<g>
+<rect x="270" y="55" width="400" height="100" rx="14" fill="#4b2a7a" stroke="#c4a6ff"/>
+<text x="290" y="90" font-size="24" font-weight="bold" fill="#fff">1. Chamada direta</text>
+<text x="290" y="114" font-family="monospace" font-size="15" fill="#c4a6ff">// síncrono · o cliente espera</text>
+<text x="290" y="138" font-size="14" fill="#e6d9ff">Saldo, chave, limite, débito, resposta na hora</text>
+<rect x="270" y="205" width="400" height="100" rx="14" fill="#4b2a7a" stroke="#c4a6ff"/>
+<text x="290" y="240" font-size="24" font-weight="bold" fill="#fff">2. Kafka: evento “Pix realizado”</text>
+<text x="290" y="264" font-family="monospace" font-size="15" fill="#c4a6ff">// assíncrono · quem precisa, consome</text>
+<text x="290" y="288" font-size="14" fill="#e6d9ff">Extrato, push, contabilidade, PLD, antifraude</text>
+<rect x="270" y="370" width="400" height="100" rx="14" fill="#2a1a44" stroke="#c4a6ff" stroke-dasharray="7 5"/>
+<text x="290" y="405" font-size="24" font-weight="bold" fill="#fff">3. IA</text>
+<text x="290" y="429" font-family="monospace" font-size="15" fill="#c4a6ff">// probabilístico · só propõe</text>
+<text x="290" y="453" font-size="14" fill="#e6d9ff">Resume caso de fraude na zona cinza para o analista</text>
+</g>
+<path d="M670 105 H720 V250 M670 255 H720 M670 420 H720 V275" stroke="#c4a6ff" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<rect x="735" y="205" width="195" height="100" rx="14" fill="#7a3fb8" stroke="#fff"/>
+<text x="832" y="240" text-anchor="middle" font-size="19" font-weight="bold" fill="#fff">Decisão final</text>
+<text x="832" y="265" text-anchor="middle" font-size="14" fill="#fff">regra determinística</text>
+<text x="832" y="285" text-anchor="middle" font-size="14" fill="#fff">ou pessoa (auditável)</text>
+<text x="30" y="520" font-size="14" fill="#e6d9ff">Os três caminhos coexistem: sync responde, Kafka espalha, IA sugere. Quem decide é determinístico.</text>
+<text x="930" y="545" text-anchor="end" font-family="monospace" font-size="12" fill="#c4a6ff">blog.data-structure.tech</text>
+</svg>

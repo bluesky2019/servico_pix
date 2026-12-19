@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "servico-pix"
+version = "0.1.0"
+description = "Simulação didática de um fluxo Pix com três caminhos: chamada direta (síncrona), Kafka (assíncrono) e IA (probabilística). Python + Oracle."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pydantic>=2.7",
+  "oracledb>=26.2,<27",
+  "confluent-kafka>=2.6",
+]
+
+[project.optional-dependencies]
+ai = ["scikit-learn>=1.5", "numpy>=1.26"]
+llm = ["anthropic>=0.40"]
+dev = ["pytest>=8", "httpx>=0.27", "scikit-learn>=1.5", "numpy>=1.26"]
+
+[project.scripts]
+pix = "pix.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pix = ["static/*", "sql/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
