@@ -46,12 +46,17 @@ CREATE TABLE outbox (
   payload      CLOB NOT NULL,
   created_at   TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
   published_at TIMESTAMP,
+  trace_parent VARCHAR2(55),  -- W3C traceparent de quem gravou o evento (vira cabeçalho Kafka)
   CONSTRAINT ck_outbox_json CHECK (payload IS JSON)
 )
 PARTITION BY RANGE (created_at) INTERVAL (NUMTODSINTERVAL(1, 'DAY'))
   (PARTITION p_inicial VALUES LESS THAN (TIMESTAMP '2026-01-01 00:00:00'));
 
 CREATE INDEX ix_outbox_pending ON outbox (published_at, seq) LOCAL;
+
+-- Bancos criados antes do tracing: acrescenta a coluna (ORA-01430 se já existe, ignorado).
+-- Em modo CDC, pare o conector antes (veja docs/observabilidade.md).
+ALTER TABLE outbox ADD (trace_parent VARCHAR2(55));
 
 -- Para o Debezium (modo CDC): o redo log passa a trazer todas as colunas da linha do outbox.
 -- Inofensivo no modo polling. Reexecutar dá ORA-32588, que é ignorado.
@@ -111,7 +116,15 @@ CREATE TABLE ai_decisions (
   review_status  VARCHAR2(20) NOT NULL,
   reviewed_by    VARCHAR2(80),
   reviewed_at    TIMESTAMP,
+  features       CLOB,  -- atributos de entrada do modelo (auditoria e drift)
   created_at     TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
   CONSTRAINT uq_ai_decisions_event UNIQUE (event_id),
-  CONSTRAINT ck_ai_reasons_json CHECK (reasons IS JSON)
+  CONSTRAINT ck_ai_reasons_json CHECK (reasons IS JSON),
+  CONSTRAINT ck_ai_features_json CHECK (features IS JSON)
 );
+
+-- Bancos criados antes da avaliação contínua (ORA-01430 se já existe, ignorado).
+ALTER TABLE ai_decisions ADD (features CLOB CONSTRAINT ck_ai_features_json CHECK (features IS JSON));
+
+-- Janela de avaliação do modelo (`pix evaluate-model`) filtra por data.
+CREATE INDEX ix_ai_decisions_created ON ai_decisions (created_at);

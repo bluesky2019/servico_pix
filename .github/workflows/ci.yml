@@ -16,4 +16,6 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
+      # Gate do modelo: AUC mínima no conjunto rotulado sintético (falha se o modelo regredir).
+      - run: python -m pix evaluate-model --offline --min-auc 0.85
       - run: python -m pix demo

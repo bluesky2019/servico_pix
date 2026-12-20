@@ -1,6 +1,8 @@
 # Infraestrutura local: Oracle AI Database 26ai Free + Kafka (KRaft, sem ZooKeeper).
 # Modo CDC (opcional): `ORACLE_CDC=true docker compose --profile cdc up -d --build` sobe também o
 # Kafka Connect com o Debezium e registra o conector do outbox. Veja "Outbox via Debezium" no README.
+# Observabilidade (opcional): `docker compose --profile observability up -d` sobe o OpenTelemetry
+# Collector, o Jaeger (traces) e o Prometheus (métricas + alertas). Veja docs/observabilidade.md.
 # Atenção: imagens não foram executadas pelo autor deste repositório no ambiente de desenvolvimento
 # (sem Docker). Valide com `docker compose up` e fixe tags/digests do que funcionar.
 name: servico-pix
@@ -127,6 +129,38 @@ services:
         fi
         sleep 5
         wget -q -O - http://connect:8083/connectors/pix-outbox/status; echo
+
+  # ---- Observabilidade (profile "observability") -------------------------------------------
+  otel-collector:
+    profiles: ["observability"]
+    image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.167.0}
+    container_name: pix-otel-collector
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./docker/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP (o que os processos Python usam)
+      - "8889:8889"   # métricas no formato Prometheus
+    depends_on: [jaeger]
+
+  jaeger:
+    profiles: ["observability"]
+    image: ${JAEGER_IMAGE:-jaegertracing/jaeger:2.23.0}
+    container_name: pix-jaeger
+    ports:
+      - "16686:16686"  # interface web
+
+  prometheus:
+    profiles: ["observability"]
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.17.0}
+    container_name: pix-prometheus
+    volumes:
+      - ./docker/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docker/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on: [otel-collector]
 
 volumes:
   oracle-data:

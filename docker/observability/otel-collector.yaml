@@ -1,0 +1,48 @@
+# OpenTelemetry Collector: recebe OTLP dos processos do serviço Pix e distribui.
+#   traces  -> Jaeger (OTLP)        métricas -> endpoint Prometheus (:8889, lido pelo Prometheus)
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  batch: {}
+  # Defesa em profundidade: o código não põe dados pessoais em spans, mas se alguém puser...
+  attributes/pii:
+    actions:
+      - key: pix.payee_key
+        action: delete
+      - key: pix.amount
+        action: delete
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # service.namespace/service.name viram o rótulo `job` (servico-pix/pix-api, .../pix-relay, ...)
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/pii, batch]
+      exporters: [otlp/jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import json
 import logging
 import signal
 import sys
@@ -14,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from . import telemetry as tel
 from .config import Settings
 from .consumers import HANDLERS, Context
 from .domain import ApiProblem, PixRequest
@@ -66,7 +68,11 @@ def cmd_relay(settings: Settings, _args) -> None:
         raise SystemExit("PIX_OUTBOX_MODE=cdc: quem publica o outbox é o Debezium. "
                          "Use PIX_OUTBOX_MODE=polling para rodar o relay.")
     _setup_logging()
-    run_relay(build_repo(settings), KafkaPublisher(settings), settings.topic, _stop_event())
+    tel.configure("pix-relay")
+    try:
+        run_relay(build_repo(settings), KafkaPublisher(settings), settings.topic, _stop_event())
+    finally:
+        tel.shutdown()
 
 
 def cmd_purge_outbox(settings: Settings, args) -> None:
@@ -85,7 +91,56 @@ def cmd_consumer(settings: Settings, args) -> None:
     from .repo_base import build_repo
 
     _setup_logging()
-    run_consumer(args.group, Context(build_repo(settings), settings), _stop_event())
+    tel.configure(f"pix-consumer-{args.group}")
+    try:
+        run_consumer(args.group, Context(build_repo(settings), settings), _stop_event())
+    finally:
+        tel.shutdown()
+
+
+def cmd_evaluate_model(settings: Settings, args) -> int:
+    """Avaliação do modelo: offline (gate de CI) ou contínua sobre as decisões gravadas."""
+    from .ai import evaluation
+    from .ai.model import RiskModel
+
+    model = RiskModel()
+    if args.offline:
+        result = evaluation.offline(model, args.min_auc)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["passed"] else 1
+
+    from .repo_base import build_repo
+
+    _setup_logging()
+    tel.configure("pix-model-evaluator")
+    repo, stop = build_repo(settings), _stop_event()
+    fail_levels = {"never": set(), "alert": {"ALERT"}, "warn": {"WARN", "ALERT"}}[args.fail_on]
+    try:
+        while True:
+            report = evaluation.run(repo, model, args.window_hours, args.label_days, args.baseline)
+            evaluation.publish_metrics(report)
+            if args.json:
+                print(json.dumps(report.to_dict(), ensure_ascii=False), flush=True)
+            else:
+                _print_report(report)
+            if not args.every:
+                return 1 if report.status in fail_levels else 0
+            if stop.wait(args.every):
+                return 0
+    finally:
+        tel.shutdown()
+        repo.close()
+
+
+def _print_report(report) -> None:
+    pct = lambda v: "—" if v is None else f"{v:.1%}"  # noqa: E731
+    print(f"[modelo] {report.status} | janela {report.window_start} a {report.window_end} | "
+          f"{report.decisions} decisões ({', '.join(f'{k}={v}' for k, v in report.model_versions.items()) or '—'})")
+    print(f"  PSI do score: {report.score_psi if report.score_psi is not None else '—'} (contra {report.baseline})"
+          f" | alertas: {pct(report.alert_rate)} | precisão: {pct(report.precision)}"
+          f" em {report.reviewed} revisões | fila: {report.pending_review}")
+    for c in report.checks:
+        print(f"  - {c.name:<16} {c.status:<17} {c.detail}")
 
 
 def cmd_simulate(settings: Settings, args) -> None:
@@ -111,6 +166,7 @@ def cmd_demo(settings: Settings, _args) -> None:
     from .service import PixService
 
     settings = replace(settings, backend="memory")
+    tel.configure("pix-demo")
     repo = MemoryRepo()
     repo.seed_demo()
     ctx = Context(repo, settings)
@@ -141,6 +197,7 @@ def cmd_demo(settings: Settings, _args) -> None:
     for d in repo.list_decisions(20, only_alerts=True):
         print(f"   - {d['end_to_end_id']} prioridade={d['priority']} score={d['risk_score']} "
               f"motivos={','.join(d['reasons'])}")
+    tel.shutdown()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,12 +216,23 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("simulate", help="dispara cenários contra a API")
     s.add_argument("--url", default="http://127.0.0.1:8000")
     sub.add_parser("demo", help="roda tudo em um processo, sem Docker")
+    e = sub.add_parser("evaluate-model", help="avalia o modelo de risco (drift, precisão, fila; ou offline)")
+    e.add_argument("--offline", action="store_true", help="teste de regressão no conjunto sintético rotulado")
+    e.add_argument("--min-auc", type=float, default=0.85, help="AUC mínima no modo --offline")
+    e.add_argument("--window-hours", type=float, default=24, help="janela de drift e taxa de alertas")
+    e.add_argument("--label-days", type=float, default=7, help="janela dos alertas revisados (precisão)")
+    e.add_argument("--baseline", choices=["synthetic", "previous"], default="synthetic")
+    e.add_argument("--every", type=float, default=0, help="repete a cada N segundos (0 = uma vez)")
+    e.add_argument("--fail-on", choices=["never", "alert", "warn"], default="never",
+                   help="código de saída 1 se o status for esse ou pior (execução única)")
+    e.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
 
     settings = Settings.from_env()
-    {"init-db": cmd_init_db, "api": cmd_api, "relay": cmd_relay, "purge-outbox": cmd_purge_outbox, "consumer": cmd_consumer,
-     "simulate": cmd_simulate, "demo": cmd_demo}[args.cmd](settings, args)
-    return 0
+    rc = {"init-db": cmd_init_db, "api": cmd_api, "relay": cmd_relay, "purge-outbox": cmd_purge_outbox,
+          "consumer": cmd_consumer, "simulate": cmd_simulate, "demo": cmd_demo,
+          "evaluate-model": cmd_evaluate_model}[args.cmd](settings, args)
+    return rc or 0
 
 
 if __name__ == "__main__":

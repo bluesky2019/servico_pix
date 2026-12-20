@@ -88,14 +88,15 @@ class MemoryRepo:
             self._seq += 1
             self.outbox.append({"seq": self._seq, "event_id": envelope["event_id"], "event_type": etype,
                                 "key": str(d.payer_account_id), "payload": json.dumps(envelope),
-                                "published": False, "created_at": datetime.now(timezone.utc)})
+                                "traceparent": d.traceparent, "published": False, "created_at": datetime.now(timezone.utc)})
             return payment
 
     # ---- outbox ----------------------------------------------------------
     def fetch_unpublished(self, limit: int) -> list[OutboxRow]:
         with self._lock:
             rows = [r for r in self.outbox if not r["published"]][:limit]
-            return [OutboxRow(r["seq"], r["event_id"], r["event_type"], r["key"], r["payload"]) for r in rows]
+            return [OutboxRow(r["seq"], r["event_id"], r["event_type"], r["key"], r["payload"], r.get("traceparent"))
+                    for r in rows]
 
     def mark_published(self, seqs: list[int]) -> None:
         with self._lock:
@@ -117,7 +118,8 @@ class MemoryRepo:
             return len(drop)
 
     def pending_outbox(self) -> int:
-        return sum(1 for r in self.outbox if not r["published"])
+        with self._lock:
+            return sum(1 for r in self.outbox if not r["published"])
 
     # ---- consumidores idempotentes --------------------------------------
     def _once(self, consumer: str, event_id: str) -> bool:
@@ -161,6 +163,7 @@ class MemoryRepo:
                 "review_status": "PENDING_REVIEW" if dec.action == "OPEN_ALERT" else "NOT_REQUIRED",
                 "model_version": dec.model_version, "policy_version": dec.policy_version,
                 "prompt_sha256": dec.prompt_sha256,
+                "features": dict(dec.features) if dec.features else None,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             })
             return True
@@ -200,6 +203,23 @@ class MemoryRepo:
         with self._lock:
             rows = [d for d in self.decisions if d["action"] == "OPEN_ALERT" or not only_alerts]
             return list(reversed(rows))[:limit]
+
+    def decisions_since(self, since: datetime) -> list[dict]:
+        """Decisões criadas a partir de `since` (UTC), para a avaliação contínua do modelo."""
+        with self._lock:
+            out = []
+            for d in self.decisions:
+                created = datetime.fromisoformat(d["created_at"])
+                if created >= since:
+                    out.append({k: d[k] for k in ("risk_score", "priority", "action", "reasons", "review_status",
+                                                  "model_version", "features")} | {"created_at": created})
+            return out
+
+    def pending_alerts(self) -> list[dict]:
+        """Alertas ainda sem revisão (qualquer data): tamanho e idade da fila."""
+        with self._lock:
+            return [{"id": d["id"], "created_at": datetime.fromisoformat(d["created_at"])}
+                    for d in self.decisions if d["review_status"] == "PENDING_REVIEW"]
 
     def stats(self) -> dict:
         with self._lock:

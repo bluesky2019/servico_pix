@@ -35,7 +35,8 @@ _SUPPLEMENTAL_LOG_EXISTS = 32588  # ORA-32588 (log suplementar da tabela já con
 # ORA-14016: índice LOCAL sobre um outbox antigo, ainda sem partição. O índice já existe ali e
 # vira LOCAL na conversão feita por _ensure_outbox_partitioned, logo em seguida.
 _LOCAL_INDEX_ON_PLAIN_TABLE = 14016
-_IGNORABLE_DDL = {_NAME_IN_USE, _SUPPLEMENTAL_LOG_EXISTS, _LOCAL_INDEX_ON_PLAIN_TABLE}
+_COLUMN_EXISTS = 1430  # ORA-01430 (ALTER TABLE ... ADD de uma coluna que já existe)
+_IGNORABLE_DDL = {_NAME_IN_USE, _SUPPLEMENTAL_LOG_EXISTS, _LOCAL_INDEX_ON_PLAIN_TABLE, _COLUMN_EXISTS}
 _JOB_NOT_FOUND = 27475  # ORA-27475 (job inexistente ao tentar removê-lo)
 _PURGE_JOB = "PIX_PURGE_OUTBOX"
 
@@ -67,6 +68,13 @@ def _naive_utc(dt: datetime) -> datetime:
 
 def _utc(dt: datetime | None) -> datetime | None:
     return dt.replace(tzinfo=timezone.utc) if dt is not None else None
+
+
+def _json(value):
+    """Coluna IS JSON: o driver pode devolver texto ou o objeto já decodificado (Oracle 23ai+)."""
+    if value is None or not isinstance(value, (str, bytes)):
+        return value
+    return json.loads(value) if value else None
 
 
 def _dicts(cur) -> list[dict]:
@@ -245,9 +253,10 @@ class OracleRepo:
             )
             etype, envelope = payment_event(d, status, reason)
             cur.execute(
-                """INSERT INTO outbox (event_id, event_type, aggregate_id, payload)
-                   VALUES (:eid, :et, :agg, :pl)""",
+                """INSERT INTO outbox (event_id, event_type, aggregate_id, payload, trace_parent)
+                   VALUES (:eid, :et, :agg, :pl, :tp)""",
                 eid=envelope["event_id"], et=etype, agg=str(d.payer_account_id), pl=json.dumps(envelope),
+                tp=d.traceparent,
             )
             conn.commit()
             return Payment(d.end_to_end_id, status, reason, d.payer_account_id, d.payee_account_id,
@@ -257,11 +266,11 @@ class OracleRepo:
     def fetch_unpublished(self, limit: int) -> list[OutboxRow]:
         with self.pool.acquire() as conn, conn.cursor() as cur:
             cur.execute(
-                """SELECT seq, event_id, event_type, aggregate_id, payload FROM outbox
+                """SELECT seq, event_id, event_type, aggregate_id, payload, trace_parent FROM outbox
                    WHERE published_at IS NULL ORDER BY seq FETCH FIRST :n ROWS ONLY""",
                 n=limit,
             )
-            return [OutboxRow(int(s), e, t, a, p) for s, e, t, a, p in cur.fetchall()]
+            return [OutboxRow(int(s), e, t, a, p, tp) for s, e, t, a, p, tp in cur.fetchall()]
 
     def mark_published(self, seqs: list[int]) -> None:
         if not seqs:
@@ -270,6 +279,11 @@ class OracleRepo:
             cur.executemany("UPDATE outbox SET published_at = SYSTIMESTAMP WHERE seq = :s",
                             [{"s": s} for s in seqs])
             conn.commit()
+
+    def pending_outbox(self) -> int:
+        with self.pool.acquire() as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM outbox WHERE published_at IS NULL")
+            return int(cur.fetchone()[0])
 
     def purge_outbox(self, retention_days: int, only_published: bool) -> int:
         """Apaga as partições diárias com mais de `retention_days` dias; devolve quantas saíram.
@@ -338,12 +352,13 @@ class OracleRepo:
             cur.execute(
                 """INSERT INTO ai_decisions (event_id, end_to_end_id, risk_score, model_version,
                        policy_version, priority, action, reasons, summary, summary_source,
-                       prompt_sha256, review_status)
-                   VALUES (:e, :x, :rs, :mv, :pv, :pr, :ac, :re, :su, :ss, :ph, :st)""",
+                       prompt_sha256, review_status, features)
+                   VALUES (:e, :x, :rs, :mv, :pv, :pr, :ac, :re, :su, :ss, :ph, :st, :ft)""",
                 e=event_id, x=dec.end_to_end_id, rs=dec.risk_score, mv=dec.model_version,
                 pv=dec.policy_version, pr=dec.priority, ac=dec.action, re=json.dumps(dec.reasons),
                 su=dec.summary[:1000], ss=dec.summary_source, ph=dec.prompt_sha256,
                 st="PENDING_REVIEW" if dec.action == "OPEN_ALERT" else "NOT_REQUIRED",
+                ft=json.dumps(dec.features) if dec.features else None,
             )
             conn.commit()
             return True
@@ -397,10 +412,37 @@ class OracleRepo:
             for r in _dicts(cur):
                 r["id"] = int(r["id"])
                 r["risk_score"] = float(r["risk_score"]) if r["risk_score"] is not None else None
-                r["reasons"] = json.loads(r["reasons"] or "[]")
+                r["reasons"] = _json(r["reasons"]) or []
                 r["created_at"] = _utc(r["created_at"]).isoformat()
                 out.append(r)
             return out
+
+    def decisions_since(self, since: datetime) -> list[dict]:
+        """Decisões criadas a partir de `since`, para a avaliação contínua do modelo.
+
+        Leitura limitada às colunas usadas; com volume alto, crie um índice em created_at
+        (ou particione ai_decisions por dia, como o outbox)."""
+        with self.pool.acquire() as conn, conn.cursor() as cur:
+            cur.execute(
+                """SELECT risk_score, priority, action, reasons, review_status, model_version, features,
+                          created_at
+                   FROM ai_decisions WHERE created_at >= :since""",
+                since=_naive_utc(since),
+            )
+            out = []
+            for r in _dicts(cur):
+                r["risk_score"] = float(r["risk_score"]) if r["risk_score"] is not None else None
+                r["reasons"] = _json(r["reasons"]) or []
+                r["features"] = _json(r["features"])
+                r["created_at"] = _utc(r["created_at"])
+                out.append(r)
+            return out
+
+    def pending_alerts(self) -> list[dict]:
+        """Alertas ainda sem revisão (qualquer data): tamanho e idade da fila."""
+        with self.pool.acquire() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, created_at FROM ai_decisions WHERE review_status = 'PENDING_REVIEW'")
+            return [{"id": int(i), "created_at": _utc(c)} for i, c in cur.fetchall()]
 
     def stats(self) -> dict:
         q = {

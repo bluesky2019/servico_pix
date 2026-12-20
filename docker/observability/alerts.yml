@@ -1,0 +1,82 @@
+# Regras de alerta do serviço Pix. Os nomes vêm das métricas OTel convertidas pelo Collector
+# (pontos viram "_", contadores ganham "_total", unidade "s" vira "_seconds").
+# Limites são ilustrativos: calibre com o tráfego real.
+groups:
+  - name: pix-servico
+    rules:
+      - alert: PixLatenciaSincronaAlta
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(pix_payment_duration_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "p99 do ramo síncrono acima de 1 s"
+          description: "O cliente espera essa resposta. Veja traces lentos de pix.pay no Jaeger."
+
+      - alert: PixErrosInternos
+        expr: |
+          sum(rate(pix_payments_total{status="ERROR", error_type="internal"}[5m]))
+            / clamp_min(sum(rate(pix_payments_total[5m])), 1e-9) > 0.01
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "Mais de 1% dos Pix falhando por erro interno (não por validação)"
+
+      - alert: PixOutboxAcumulando
+        expr: max(pix_outbox_pending) > 1000
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Outbox com mais de 1000 eventos pendentes (modo polling)"
+          description: "Relay parado ou Kafka indisponível. Em CDC, olhe o lag do Debezium."
+
+      - alert: PixConsumidorAtrasado
+        expr: |
+          histogram_quantile(0.95, sum by (le, group) (rate(pix_event_lag_seconds_bucket[5m]))) > 60
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Consumidor {{ $labels.group }} com p95 de atraso acima de 60 s"
+
+      - alert: PixEventosNaDLT
+        expr: sum by (group) (increase(pix_consumer_events_total{outcome=~"dlt|malformed"}[15m])) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "Eventos indo para a DLT no grupo {{ $labels.group }}"
+
+  - name: pix-modelo
+    rules:
+      - alert: ModeloDriftDoScore
+        expr: max(pix_model_score_psi) >= 0.25
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: "PSI do score >= 0,25: a distribuição de risco mudou"
+          description: "Rode `pix evaluate-model` para ver quais atributos mudaram (pix_model_feature_psi)."
+
+      - alert: ModeloDriftDeAtributo
+        expr: max by (feature) (pix_model_feature_psi) >= 0.25
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Atributo {{ $labels.feature }} com PSI >= 0,25"
+
+      - alert: ModeloPrecisaoBaixa
+        expr: max(pix_model_alert_precision) < 0.15 and max(pix_model_labels) >= 20
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "Menos de 15% dos alertas revisados eram fraude"
+          description: "Analistas estão gastando tempo com falso positivo. Revise limiares (AI_REVIEW_THRESHOLD) ou o modelo."
+
+      - alert: ModeloFilaDeRevisaoVelha
+        expr: max(pix_model_oldest_pending_age) > 86400
+        labels: {severity: ticket}
+        annotations:
+          summary: "Há alerta esperando revisão humana há mais de 24 h"
+
+      - alert: ModeloAvaliacaoParada
+        expr: absent_over_time(pix_model_health[2h])
+        labels: {severity: ticket}
+        annotations:
+          summary: "O avaliador do modelo não publica há 2 h (pix evaluate-model --every)"

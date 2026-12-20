@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Protocol
 
+from . import telemetry as tel
 from .domain import OutboxRow
 
 log = logging.getLogger(__name__)
@@ -26,18 +28,34 @@ class Publisher(Protocol):
 
 
 def relay_once(repo, publisher: Publisher, topic: str, batch_size: int = 100) -> int:
+    started = time.perf_counter()
     rows = repo.fetch_unpublished(batch_size)
     if not rows:
         return 0
     delivered = publisher.publish_batch(topic, rows)
     repo.mark_published(delivered)
+    tel.relay_batch_duration.record(time.perf_counter() - started)
+    tel.outbox_published.add(len(delivered))
     if len(delivered) < len(rows):
+        tel.outbox_unconfirmed.add(len(rows) - len(delivered))
         log.warning("%d de %d eventos não confirmados; serão reenviados", len(rows) - len(delivered), len(rows))
     return len(delivered)
 
 
-def run_relay(repo, publisher: Publisher, topic: str, stop: threading.Event, idle_sleep: float = 0.3) -> None:
+def _update_pending_gauge(repo) -> None:
+    try:
+        tel.gauges.set("pix.outbox.pending", [(repo.pending_outbox(), {})])
+    except Exception:  # noqa: BLE001 - métrica não derruba o relay
+        log.debug("não foi possível contar o outbox pendente", exc_info=True)
+
+
+def run_relay(repo, publisher: Publisher, topic: str, stop: threading.Event, idle_sleep: float = 0.3,
+              gauge_every: float = 15.0) -> None:
+    next_gauge = 0.0
     while not stop.is_set():
+        if time.monotonic() >= next_gauge:
+            _update_pending_gauge(repo)
+            next_gauge = time.monotonic() + gauge_every
         try:
             sent = relay_once(repo, publisher, topic)
         except Exception:  # noqa: BLE001 - o relay não pode morrer por erro transitório

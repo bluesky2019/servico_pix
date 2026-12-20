@@ -51,6 +51,7 @@ class PaymentDraft:
     correlation_id: str
     created_at: datetime  # UTC
     pre_reject_reason: str | None = None
+    traceparent: str | None = None  # W3C trace context; vai para o outbox e daí para o cabeçalho Kafka
 
 
 @dataclass
@@ -81,6 +82,7 @@ class OutboxRow:
     event_type: str
     key: str
     payload: str
+    traceparent: str | None = None
 
 
 @dataclass
@@ -96,6 +98,7 @@ class AiDecision:
     summary_source: str = "none"  # none | template | llm
     prompt_sha256: str | None = None
     review_status: str = "NOT_REQUIRED"
+    features: dict | None = None  # entrada do modelo, para auditoria e monitoramento de drift
 
 
 def money(value: Decimal | str | float) -> Decimal:

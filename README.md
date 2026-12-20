@@ -63,7 +63,8 @@ A pesquisa completa, com fontes e a lista do que **não** foi verificado, está 
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 python -m pix demo      # roda os 3 ramos em um processo (memória + barramento em processo)
-pytest -q               # 32 testes
+pytest -q               # 58 testes
+python -m pix evaluate-model --offline   # gate de regressão do modelo (o mesmo do CI)
 ```
 
 ### B) Completo: Oracle + Kafka + API + painel
@@ -156,6 +157,22 @@ docker exec -e ORACLE_CDC=true pix-oracle /container-entrypoint-initdb.d/01_cdc_
 
 **Para acompanhar em produção:** o atraso do conector (métrica JMX `MilliSecondsBehindSource`), o espaço da área de archive logs (o Oracle para se ela encher) e o estado em `GET /connectors/pix-outbox/status`. O Debezium entrega pelo-menos-uma-vez: depois de uma queda do Connect, alguns eventos podem sair de novo, e a idempotência dos consumidores cobre isso.
 
+### Observabilidade (opcional): traces, métricas e avaliação do modelo
+
+```bash
+pip install -e ".[ai,otel]"
+docker compose --profile observability up -d     # OpenTelemetry Collector + Jaeger + Prometheus
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+python -m pix demo                               # ou os processos da opção B
+python -m pix evaluate-model --every 900         # avaliação contínua do modelo (drift, precisão, fila)
+```
+
+Jaeger em `http://localhost:16686` mostra um Pix inteiro num só trace (HTTP → transação → outbox →
+relay ou Debezium → cada consumidor); o contexto atravessa o outbox pela coluna `TRACE_PARENT` e
+vira o cabeçalho Kafka `traceparent`. Prometheus em `http://localhost:9090` tem as métricas e as
+regras de alerta. Sem `OTEL_EXPORTER_OTLP_ENDPOINT`, nada é exportado. Detalhes, métricas,
+alertas e o que fazer quando disparam: [docs/observabilidade.md](docs/observabilidade.md).
+
 ### Resumo por LLM (opcional)
 
 ```bash
@@ -176,14 +193,17 @@ src/pix/
   relay.py          outbox -> Kafka (polling; no modo CDC quem publica é o Debezium)
   kafka_io.py       produtor/consumidor confluent-kafka + barramento em processo
   consumers.py      ledger, notificações, PLD, fraude (idempotentes, retry, DLT)
+  telemetry.py      OpenTelemetry: instrumentos, spans, contexto através do outbox
   ai/               features, modelo, política determinística, resumo
+  ai/evaluation.py  avaliação contínua do modelo (PSI, precisão pelos rótulos, gate offline)
   sql/schema.sql    DDL Oracle
   static/index.html painel
 docker/
   debezium/         imagem do Kafka Connect + Debezium e o conector do outbox
   oracle/init/      preparo do Oracle para CDC (ARCHIVELOG, usuário do LogMiner)
-tests/              32 testes (API, outbox/consumidores, IA/política, CDC)
-docs/               diagrama e pesquisa
+  observability/    Collector, Prometheus e regras de alerta
+tests/              58 testes (API, outbox/consumidores, IA/política, CDC, observabilidade, avaliação)
+docs/               diagrama, pesquisa e observabilidade
 ```
 
 ## O que foi verificado (e o que não foi)
@@ -193,6 +213,8 @@ docs/               diagrama e pesquisa
 **Outbox particionado executado com Docker** (dez/2026), banco novo, Debezium 3.8 em `online_catalog`: o `CREATE TABLE` particionado passou pelo conector; 12 Pix viraram 12 mensagens; o job `PIX_PURGE_OUTBOX` apagou as partições de 3, 4 e 5 dias atrás e manteve as de 2 dias e de hoje, sem gerar mensagem e com o conector em `RUNNING`; um Pix depois da limpeza saiu normalmente; no modo polling, o `purge-outbox` pulou o dia com evento pendente e apagou depois que ele foi publicado; o `pix relay` publicou e marcou eventos na tabela particionada. A conversão `ONLINE` de uma tabela antiga derrubou a task do conector (veja "Migrar um outbox sem partição").
 
 **Modo CDC executado com Docker** (dez/2026): `gvenzl/oracle-free:23-slim` com o script de preparo, `apache/kafka` 4.3.1, Debezium 3.8.0.Final. O `init-db`, a API, os quatro consumidores e o `pix simulate` rodaram contra Oracle e Kafka reais: 12 pagamentos geraram 12 mensagens em `pix.payments` com chave e headers corretos, nenhuma na DLT, cerca de 3 s do commit ao lançamento no ledger; depois de reiniciar o Connect, um novo Pix saiu uma vez só; o `purge-outbox` não gerou mensagens. A imagem do Connect foi montada com o mesmo plugin do Dockerfile, mas o download dentro do `docker build` não foi exercitado (rede restrita), só o SHA-1.
+
+**Observabilidade executada com Docker** (dez/2026): Collector 0.167.0, Jaeger 2.23.0 e Prometheus 3.17.0 pelo profile `observability`. A `pix demo` exportando por OTLP gerou no Jaeger um trace por Pix com `pix.pay`, `send pix.payments` e os quatro `process`; as métricas chegaram ao Prometheus com os nomes usados nas regras, as dez regras carregaram com saúde `ok` e o `pix evaluate-model --every` publicou `pix_model_health`. No Oracle (`gvenzl/oracle-free:23-slim`): o `init-db` roda duas vezes seguidas; num banco sem `trace_parent`/`features` (simulando um antigo) ele acrescenta as colunas, a constraint e o índice; o outbox grava o `traceparent`, as decisões gravam os atributos, e `decisions_since`/`pending_alerts`/avaliação funcionam. Não executado: o Debezium levando o `TRACE_PARENT` como cabeçalho (a configuração usa o mesmo mecanismo dos cabeçalhos `event_id` e `event_type`, que já foram validados).
 
 **Ainda NÃO executado contra infraestrutura real** (o ambiente de desenvolvimento não tinha Docker): o `docker-compose.yml` (tags, healthchecks e listeners), o `repo_oracle.py` e o `schema.sql` num Oracle de verdade, e o fluxo com um broker Kafka real. Antes de confiar, rode a opção B e corrija o que aparecer. Pontos que merecem atenção:
 
@@ -218,8 +240,8 @@ Reavaliar se ninguém usar o modo polling fora da demo durante dois ciclos: aí 
 | Feito | Outbox particionado por dia + limpeza por job no Oracle; relay mantido como reserva | **Concluído** |
 | Agora | Testes de integração com `testcontainers` (Oracle + Kafka + Connect), para pegar regressões como a da conversão `ONLINE` no CI | Não iniciado |
 | Próximo | Schema Registry (Avro/Protobuf) e versionamento de eventos | Não iniciado |
-| Próximo | Métricas e alertas do CDC: atraso do conector, área de archive logs, falha do job de limpeza | Não iniciado |
-| Depois | Tracing (OpenTelemetry) ponta a ponta e avaliação contínua do modelo | Não iniciado |
+| Próximo | Métricas e alertas do CDC: atraso do conector, área de archive logs, falha do job de limpeza (o Collector já está no lugar; falta o receptor JMX do Debezium) | Não iniciado |
+| Feito | Métricas, tracing (OpenTelemetry) ponta a ponta e avaliação contínua do modelo | **Concluído** ([docs/observabilidade.md](docs/observabilidade.md)) |
 
 **Riscos e dependências:** os testes de integração dependem de imagens Oracle grandes no CI (avaliar tempo de execução e cache); o Schema Registry muda o contrato dos consumidores e deve vir depois dos testes de integração.
 
