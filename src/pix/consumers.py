@@ -12,6 +12,7 @@ from .ai.features import build_features
 from .ai.model import RiskModel
 from .ai.policy import POLICY_VERSION, decide
 from .ai.summary import Summarizer
+from . import telemetry as tel
 from .config import Settings
 from .domain import EVT_SETTLED, AiDecision, money
 
@@ -71,6 +72,15 @@ def handle_fraud(ctx: Context, ev: dict) -> None:
     feats = build_features(amount, occurred, stats, s.timezone, s.night_start_hour, s.night_end_hour)
     risk = ctx.model.score(feats) if s.ai_enabled else None  # kill switch
     result = decide(s, feats, amount, risk)
+    model_version = ctx.model.version if s.ai_enabled else "disabled"
+    if risk is not None:
+        tel.ai_risk_score.record(risk, {"model_version": model_version})
+    tel.ai_decisions.add(1, {"priority": result.priority, "action": result.action, "model_version": model_version})
+    span = tel.trace.get_current_span()
+    span.set_attributes({"pix.ai.priority": result.priority, "pix.ai.action": result.action,
+                         "pix.ai.model_version": model_version})
+    if risk is not None:
+        span.set_attribute("pix.ai.risk_score", round(risk, 4))
 
     summary, source, prompt_hash = "", "none", None
     if result.action == "OPEN_ALERT":
@@ -79,7 +89,7 @@ def handle_fraud(ctx: Context, ev: dict) -> None:
     ctx.repo.save_decision(ev["event_id"], AiDecision(
         end_to_end_id=d["end_to_end_id"],
         risk_score=round(risk, 4) if risk is not None else None,
-        model_version=ctx.model.version if s.ai_enabled else "disabled",
+        model_version=model_version,
         policy_version=POLICY_VERSION,
         priority=result.priority,
         action=result.action,
@@ -87,6 +97,7 @@ def handle_fraud(ctx: Context, ev: dict) -> None:
         summary=summary,
         summary_source=source,
         prompt_sha256=prompt_hash,
+        features=feats.as_dict(),
     ))
 
 
@@ -96,6 +107,24 @@ HANDLERS: dict[str, Callable[[Context, dict], None]] = {
     "aml": handle_aml,
     "fraud": handle_fraud,
 }
+
+
+def process_event(group: str, ctx: Context, event: dict, traceparent: str | None = None,
+                  attempts: int = 3, backoff: float = 0.2) -> Exception | None:
+    """Trata um evento para UM grupo: span de consumidor, atraso, duração, retries e resultado.
+
+    Devolve a última exceção (o chamador manda para a DLT) ou None."""
+    handler = HANDLERS[group]
+    started = time.perf_counter()
+    tel.record_event_lag(group, event)
+    with tel.consumer_span(group, event, traceparent) as span:
+        error = process_with_retry(lambda: handler(ctx, event), attempts, backoff)
+        if error is not None:
+            tel.mark_error(span, error)
+    tel.consumer_duration.record(time.perf_counter() - started, {"group": group})
+    tel.consumer_events.add(1, {"group": group, "event_type": event.get("type", ""),
+                                "outcome": "ok" if error is None else "dlt"})
+    return error
 
 
 def process_with_retry(fn: Callable[[], None], attempts: int = 3, backoff: float = 0.2) -> Exception | None:

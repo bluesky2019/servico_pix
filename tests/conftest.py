@@ -53,3 +53,49 @@ def pix_body(**over):
     body = {"payer_account_id": 1, "payee_key": "bruno@exemplo.com", "amount": "100.00"}
     body.update(over)
     return body
+
+
+class Otel:
+    """Exportadores em memória do OpenTelemetry (um provedor global por processo de teste)."""
+
+    def __init__(self, spans, reader) -> None:
+        self.spans, self.reader = spans, reader
+
+    def finished(self):
+        return self.spans.get_finished_spans()
+
+    def points(self, name: str) -> list:
+        data = self.reader.get_metrics_data()
+        out = []
+        for rm in data.resource_metrics if data else ():
+            for sm in rm.scope_metrics:
+                for m in sm.metrics:
+                    if m.name == name:
+                        out.extend(m.data.data_points)
+        return out
+
+    def total(self, name: str, **attrs) -> float:
+        """Soma (contador) ou contagem (histograma) dos pontos cujos atributos batem com `attrs`."""
+        n = 0.0
+        for p in self.points(name):
+            if all(p.attributes.get(k) == v for k, v in attrs.items()):
+                n += getattr(p, "value", None) if hasattr(p, "value") else p.count
+        return n
+
+
+@pytest.fixture(scope="session")
+def _otel_session():
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from pix import telemetry
+
+    spans, reader = InMemorySpanExporter(), InMemoryMetricReader()
+    assert telemetry.configure("pix-test", span_exporter=spans, metric_reader=reader)
+    return Otel(spans, reader)
+
+
+@pytest.fixture()
+def otel(_otel_session):
+    _otel_session.spans.clear()  # métricas são cumulativas: compare antes e depois (Otel.total)
+    return _otel_session

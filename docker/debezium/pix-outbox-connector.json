@@ -37,7 +37,7 @@
     "transforms.outbox.table.field.event.payload": "PAYLOAD",
     "transforms.outbox.route.by.field": "EVENT_TYPE",
     "transforms.outbox.route.topic.replacement": "pix.payments",
-    "transforms.outbox.table.fields.additional.placement": "EVENT_ID:header:event_id,EVENT_TYPE:header:event_type",
+    "transforms.outbox.table.fields.additional.placement": "EVENT_ID:header:event_id,EVENT_TYPE:header:event_type,TRACE_PARENT:header:traceparent",
     "transforms.outbox.table.expand.json.payload": "false"
   }
 }

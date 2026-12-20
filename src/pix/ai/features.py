@@ -18,6 +18,10 @@ class Features:
     recent_count: int  # pagamentos liquidados nos 10 min anteriores
     new_payee: bool
 
+    def as_dict(self) -> dict:
+        return {"amount": self.amount, "is_night": self.is_night, "amount_ratio": round(self.amount_ratio, 4),
+                "recent_count": self.recent_count, "new_payee": self.new_payee}
+
     def vector(self) -> list[float]:
         import math
 

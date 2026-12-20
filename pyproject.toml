@@ -15,12 +15,19 @@ dependencies = [
   "pydantic>=2.7",
   "oracledb>=26.2,<27",
   "confluent-kafka>=2.6",
+  "opentelemetry-api>=1.40,<2",  # só a API (no-op sem SDK); o SDK vem do extra [otel]
 ]
 
 [project.optional-dependencies]
 ai = ["scikit-learn>=1.5", "numpy>=1.26"]
 llm = ["anthropic>=0.40"]
-dev = ["pytest>=8", "httpx>=0.27", "scikit-learn>=1.5", "numpy>=1.26"]
+otel = [
+  "opentelemetry-sdk>=1.40,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.40,<2",
+  "opentelemetry-instrumentation-fastapi>=0.61b0",
+]
+dev = ["pytest>=8", "httpx>=0.27", "scikit-learn>=1.5", "numpy>=1.26",
+       "opentelemetry-sdk>=1.40,<2", "opentelemetry-instrumentation-fastapi>=0.61b0"]
 
 [project.scripts]
 pix = "pix.__main__:main"

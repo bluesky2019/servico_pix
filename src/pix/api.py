@@ -13,6 +13,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from . import telemetry as tel
+from .ai import evaluation
+from .ai.model import RiskModel
 from .config import Settings
 from .domain import ApiProblem, PixRequest, money
 from .errors import IdempotencyConflict
@@ -46,6 +49,8 @@ def create_app(repo=None, settings: Settings | None = None, clock=None) -> FastA
         repo.close()
 
     app = FastAPI(title="Serviço Pix (simulação)", version=__version__, lifespan=lifespan)
+    tel.instrument_fastapi(app)
+    model_holder: dict[str, RiskModel] = {}  # o modelo só é treinado se /model/evaluation for chamado
 
     @app.exception_handler(ApiProblem)
     async def _api_problem(request: Request, exc: ApiProblem):
@@ -108,7 +113,18 @@ def create_app(repo=None, settings: Settings | None = None, clock=None) -> FastA
     def resolve(alert_id: int, body: ResolveBody):
         if not repo.resolve_alert(alert_id, body.decision, body.analyst):
             raise ApiProblem(404, "Alerta não encontrado ou já resolvido", str(alert_id))
+        tel.ai_alerts_resolved.add(1, {"decision": body.decision})
         return {"id": alert_id, "review_status": body.decision, "reviewed_by": body.analyst}
+
+    @app.get("/model/evaluation")
+    def model_evaluation(window_hours: float = Query(24, gt=0, le=24 * 30),
+                         label_days: float = Query(7, gt=0, le=90),
+                         baseline: Literal["synthetic", "previous"] = "synthetic"):
+        """Avaliação do modelo na hora (drift, precisão pelos alertas revisados, fila de revisão)."""
+        model = model_holder.get("m") or model_holder.setdefault("m", RiskModel())
+        report = evaluation.run(repo, model, window_hours, label_days, baseline)
+        evaluation.publish_metrics(report)
+        return report.to_dict()
 
     @app.get("/stats")
     def stats():
@@ -122,4 +138,5 @@ def create_app(repo=None, settings: Settings | None = None, clock=None) -> FastA
 
 
 def app_factory() -> FastAPI:  # uvicorn --factory pix.api:app_factory
+    tel.configure("pix-api")
     return create_app()

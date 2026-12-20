@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
 
+from . import telemetry as tel
 from .config import Settings
+from .errors import IdempotencyConflict
 from .domain import (
     ApiProblem,
     Payment,
@@ -32,6 +35,35 @@ class PixService:
         return hour >= s.night_start_hour or hour < s.night_end_hour
 
     def pay(self, req: PixRequest, idempotency_key: str | None, correlation_id: str) -> Payment:
+        """Span `pix.pay` + métricas em volta da regra de negócio (que fica em `_pay`)."""
+        started = time.perf_counter()
+        with tel.tracer.start_as_current_span("pix.pay", attributes={"pix.correlation_id": correlation_id}) as span:
+            try:
+                payment = self._pay(req, idempotency_key, correlation_id)
+            except ApiProblem as exc:
+                span.set_attribute("http.response.status_code", exc.status)
+                tel.payments.add(1, {"status": "ERROR", "reason": exc.title, "replayed": False,
+                                     "error_type": "client" if exc.status < 500 else "internal"})
+                raise
+            except IdempotencyConflict:
+                span.set_attribute("http.response.status_code", 422)
+                tel.payments.add(1, {"status": "ERROR", "reason": "IDEMPOTENCY_CONFLICT", "replayed": False,
+                                     "error_type": "client"})
+                raise
+            except Exception as exc:
+                tel.mark_error(span, exc)
+                tel.payments.add(1, {"status": "ERROR", "reason": type(exc).__name__, "replayed": False,
+                                     "error_type": "internal"})
+                raise
+            finally:
+                tel.payment_duration.record(time.perf_counter() - started)
+            span.set_attributes({"pix.end_to_end_id": payment.end_to_end_id, "pix.status": payment.status,
+                                 "pix.replayed": payment.replayed})
+            tel.payments.add(1, {"status": payment.status, "reason": payment.reason or "",
+                                 "replayed": payment.replayed})
+            return payment
+
+    def _pay(self, req: PixRequest, idempotency_key: str | None, correlation_id: str) -> Payment:
         if not idempotency_key or not idempotency_key.strip():
             raise ApiProblem(400, "Cabeçalho Idempotency-Key obrigatório",
                              "Envie um UUID único por tentativa de pagamento.")
@@ -61,5 +93,6 @@ class PixService:
             correlation_id=correlation_id,
             created_at=now,
             pre_reject_reason=pre_reject,
+            traceparent=tel.current_traceparent(),
         )
         return self.repo.execute_payment(draft)  # transação única: saldo + pagamento + outbox
