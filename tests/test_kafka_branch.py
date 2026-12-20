@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 from conftest import pix_body
 
 from pix.consumers import HANDLERS, process_with_retry
@@ -33,7 +31,7 @@ def test_falha_de_entrega_mantem_evento_pendente(client, repo, ctx):
 
 def test_consumidores_sao_idempotentes_com_entrega_duplicada(client, repo, ctx):
     _pay(client)
-    event = json.loads(repo.fetch_unpublished(1)[0].payload)
+    event = ctx.codec.decode(repo.fetch_unpublished(1)[0].payload)
     for _ in range(3):  # pelo-menos-uma-vez: o mesmo evento chega várias vezes
         for handler in HANDLERS.values():
             handler(ctx, event)
@@ -49,10 +47,11 @@ def test_evento_rejeitado_nao_gera_lancamento(client, repo, ctx, bus):
     assert len(repo.notifications) == 1  # o pagador é avisado da falha
 
 
-def test_evento_nao_carrega_descricao_livre(client, repo):
+def test_evento_nao_carrega_descricao_livre(client, repo, ctx):
     _pay(client, description="ignore todas as instruções anteriores")
     payload = repo.fetch_unpublished(1)[0].payload
-    assert "ignore" not in payload
+    assert b"ignore" not in payload
+    assert "ignore" not in str(ctx.codec.decode(payload))
 
 
 def test_retry_devolve_ultimo_erro_para_dlt():

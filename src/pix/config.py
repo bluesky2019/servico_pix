@@ -26,6 +26,13 @@ def _outbox_mode(raw: str) -> str:
     return mode
 
 
+def _event_format(raw: str) -> str:
+    fmt = raw.strip().lower()
+    if fmt not in {"avro", "json"}:
+        raise ValueError(f"PIX_EVENT_FORMAT inválido: {raw!r} (use 'avro' ou 'json')")
+    return fmt
+
+
 @dataclass(frozen=True)
 class Settings:
     # Infra
@@ -41,6 +48,13 @@ class Settings:
     outbox_mode: str = "polling"
     outbox_retention_days: int = 2  # partições diárias do outbox mais velhas que isso são apagadas
     outbox_purge_job: bool = True  # agenda a limpeza diária no Oracle (DBMS_SCHEDULER) no init-db
+    # Formato dos eventos: "avro" (Schema Registry) ou "json" (legado, para migrar aos poucos).
+    # Os consumidores leem os dois; isto só escolhe como o produtor grava.
+    event_format: str = "avro"
+    schema_registry_url: str = "http://localhost:8081"  # "mock://nome" = registry em memória
+    schema_registry_basic_auth: str | None = None  # "usuario:senha", se o Registry exigir
+    schema_auto_register: bool = False  # em produção, registre antes com `pix schemas register`
+    schema_compatibility: str = "FULL_TRANSITIVE"
 
     # Domínio (valores ilustrativos de simulação, não são regras oficiais)
     ispb: str = "99999999"
@@ -74,6 +88,11 @@ class Settings:
             outbox_mode=_outbox_mode(os.getenv("PIX_OUTBOX_MODE", d.outbox_mode)),
             outbox_retention_days=_non_negative("PIX_OUTBOX_RETENTION_DAYS", d.outbox_retention_days),
             outbox_purge_job=_bool("PIX_OUTBOX_PURGE_JOB", d.outbox_purge_job),
+            event_format=_event_format(os.getenv("PIX_EVENT_FORMAT", d.event_format)),
+            schema_registry_url=os.getenv("SCHEMA_REGISTRY_URL", d.schema_registry_url).strip(),
+            schema_registry_basic_auth=os.getenv("SCHEMA_REGISTRY_BASIC_AUTH") or None,
+            schema_auto_register=_bool("SCHEMA_REGISTRY_AUTO_REGISTER", d.schema_auto_register),
+            schema_compatibility=os.getenv("SCHEMA_COMPATIBILITY", d.schema_compatibility).strip().upper(),
             ispb=os.getenv("PIX_ISPB", d.ispb),
             timezone=os.getenv("PIX_TZ", d.timezone),
             night_limit=Decimal(os.getenv("PIX_NIGHT_LIMIT", str(d.night_limit))),

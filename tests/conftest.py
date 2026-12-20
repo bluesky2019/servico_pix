@@ -10,18 +10,20 @@ from fastapi.testclient import TestClient
 from pix.api import create_app
 from pix.config import Settings
 from pix.consumers import Context
+from pix.events import build_codec
 from pix.kafka_io import InProcessPublisher
 from pix.repo_memory import MemoryRepo
 
 
 @pytest.fixture()
 def settings() -> Settings:
-    return Settings(backend="memory")
+    # Registry em memória: os testes passam pelo mesmo caminho Avro da produção.
+    return Settings(backend="memory", schema_registry_url="mock://tests")
 
 
 @pytest.fixture()
-def repo() -> MemoryRepo:
-    r = MemoryRepo()
+def repo(settings) -> MemoryRepo:
+    r = MemoryRepo(build_codec(settings))
     r.seed_demo()
     return r
 

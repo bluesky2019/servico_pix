@@ -14,6 +14,7 @@ from .ai.policy import POLICY_VERSION, decide
 from .ai.summary import Summarizer
 from .config import Settings
 from .domain import EVT_SETTLED, AiDecision, money
+from .events import EventCodec, build_codec
 
 
 @dataclass
@@ -22,8 +23,11 @@ class Context:
     settings: Settings
     model: RiskModel | None = None
     summarizer: Summarizer | None = None
+    codec: EventCodec | None = None  # lê Avro e JSON; por padrão, o mesmo do repositório
 
     def __post_init__(self) -> None:
+        if self.codec is None:
+            self.codec = getattr(self.repo, "codec", None) or build_codec(self.settings)
         if self.model is None:
             self.model = RiskModel()
         if self.summarizer is None:

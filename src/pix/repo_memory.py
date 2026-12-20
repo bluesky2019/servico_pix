@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -19,10 +18,12 @@ from .domain import (
     payment_event,
 )
 from .errors import IdempotencyConflict
+from .events import EventCodec
 
 
 class MemoryRepo:
-    def __init__(self) -> None:
+    def __init__(self, codec: EventCodec | None = None) -> None:
+        self.codec = codec or EventCodec.json()
         self._lock = threading.RLock()
         self.accounts: dict[int, dict] = {}
         self.keys: dict[str, int] = {}
@@ -87,7 +88,7 @@ class MemoryRepo:
             etype, envelope = payment_event(d, status, reason)
             self._seq += 1
             self.outbox.append({"seq": self._seq, "event_id": envelope["event_id"], "event_type": etype,
-                                "key": str(d.payer_account_id), "payload": json.dumps(envelope),
+                                "key": str(d.payer_account_id), "payload": self.codec.encode(envelope),
                                 "published": False, "created_at": datetime.now(timezone.utc)})
             return payment
 

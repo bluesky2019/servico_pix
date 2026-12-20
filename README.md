@@ -19,7 +19,8 @@ flowchart LR
   C[Cliente] -->|POST /pix + Idempotency-Key| API[FastAPI]
   API -->|1 transação| DB[(Oracle 26ai Free)]
   DB -. outbox .-> R[Relay por polling<br/>ou Debezium CDC]
-  R -->|acks=all, idempotente| K{{Kafka: pix.payments}}
+  R -->|acks=all, idempotente| K{{Kafka: pix.payments<br/>Avro}}
+  SR[(Schema Registry)] -. esquema .- K
   K --> L[ledger]
   K --> N[notifications]
   K --> A[aml / PLD]
@@ -32,6 +33,7 @@ flowchart LR
 **Decisões de projeto (e por quê):**
 
 - **Outbox transacional.** Saldo, pagamento e evento são gravados na *mesma* transação Oracle. Não existe "debitou mas não avisou" nem "avisou mas não debitou". Quem publica depois (at-least-once) é o relay por polling ou, com volume maior, o Debezium lendo o redo log (veja [Outbox via Debezium](#outbox-via-debezium-cdc)).
+- **Contrato de evento com esquema.** O evento é Avro, com o esquema no Schema Registry e regra `FULL_TRANSITIVE`: uma mudança que quebre consumidor é barrada no CI e no Registry, antes do deploy. É serializado uma vez, na transação do pagamento, então relay e Debezium publicam exatamente os mesmos bytes (veja [Eventos e esquemas](#eventos-avro-e-schema-registry)).
 - **Idempotência em todo lugar.** `Idempotency-Key` + hash do corpo na API (mesma chave com corpo diferente → 422); `processed_events (consumidor, event_id)` nos consumidores, gravado na mesma transação do efeito. Entrega duplicada do Kafka não duplica lançamento.
 - **Sem deadlock em transferências cruzadas.** As duas contas são travadas com `SELECT ... ORDER BY id FOR UPDATE`.
 - **Dinheiro em `NUMBER(15,2)` / `Decimal`**, nunca float.
@@ -47,7 +49,8 @@ flowchart LR
 | Banco | **Oracle AI Database 26ai Free** | Imagem `gvenzl/oracle-free:23-slim` (a numeração interna/tag ainda é 23.x). Serviço `FREEPDB1`, porta 1521. Limites do Free: 2 CPUs, 2 GB de RAM, 12 GB de dados |
 | Driver Oracle | `python-oracledb` 26.2 (modo *thin*) | Não precisa de Oracle Client |
 | Mensageria | Apache Kafka (KRaft, sem ZooKeeper) | A pesquisa indicou a 4.4.0; o compose usa `apache/kafka:latest` por padrão (a tag `4.4.0` não foi confirmada) |
-| Cliente Kafka | `confluent-kafka` 2.16 | Produtor idempotente, commit manual |
+| Cliente Kafka | `confluent-kafka` 2.16 (`[avro,schemaregistry]`) | Produtor idempotente, commit manual, serializador Avro |
+| Schema Registry | Confluent `cp-schema-registry` 8.4.1 | Guarda os esquemas no próprio Kafka (`_schemas`). Licença Confluent Community; alternativa Apache 2.0: Apicurio (API compatível, não testada aqui) |
 | CDC (opcional) | Debezium 3.8.0.Final, conector Oracle (LogMiner) | Imagem própria: `apache/kafka` + plugin do Maven Central (já traz o `ojdbc11`), conferido por SHA-1 |
 | API | FastAPI + Pydantic v2 | |
 | IA | scikit-learn (IsolationForest, dados sintéticos) + SDK `anthropic` opcional | Modelo do LLM via `ANTHROPIC_MODEL` |
@@ -62,17 +65,18 @@ A pesquisa completa, com fontes e a lista do que **não** foi verificado, está 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-python -m pix demo      # roda os 3 ramos em um processo (memória + barramento em processo)
-pytest -q               # 32 testes
+python -m pix demo      # roda os 3 ramos em um processo (memória + barramento em processo + Registry em memória)
+pytest -q               # 58 testes
 ```
 
 ### B) Completo: Oracle + Kafka + API + painel
 
 ```bash
 cp .env.example .env            # ajuste se quiser; depois: export $(grep -v '^#' .env | xargs)
-docker compose up -d            # Oracle 26ai Free + Kafka; aguarde o healthcheck do Oracle (1º start é lento)
+docker compose up -d            # Oracle 26ai Free + Kafka + Schema Registry; aguarde o healthcheck do Oracle (1º start é lento)
 pip install -e ".[ai]"          # scikit-learn para o modelo (opcional: sem ele, usa heurística)
 
+python -m pix schemas register  # registra o esquema Avro dos eventos (a API não sobe sem ele)
 python -m pix init-db           # cria o esquema e carrega contas/chaves de demonstração
 
 # um terminal para cada processo:
@@ -112,7 +116,7 @@ flowchart LR
 
 O que o conector ([`docker/debezium/pix-outbox-connector.json`](docker/debezium/pix-outbox-connector.json)) garante:
 
-- **Mesmo contrato do relay.** Tópico `pix.payments`, chave `aggregate_id` (o pagador, que mantém os eventos de um pagador na mesma partição), headers `event_id` e `event_type`, e o `payload` JSON sem alteração (`StringConverter`). Os consumidores não mudam.
+- **Mesmo contrato do relay.** Tópico `pix.payments`, chave `aggregate_id` (o pagador, que mantém os eventos de um pagador na mesma partição), headers `event_id` e `event_type`, e os bytes do `payload` (Avro, já com o id do esquema) sem alteração (`BinaryDataConverter`; o `JsonConverter` delegado só serializa os heartbeats). O Debezium não precisa falar com o Schema Registry.
 - **Ordem de commit.** O redo log segue a ordem em que as transações foram confirmadas, então some a ressalva de "evento posterior passar na frente" que o relay tem quando uma entrega falha.
 - **Só `INSERT` vira evento.** `skipped.operations=u,d,t`: a limpeza do outbox (`DELETE`) não publica nada.
 - **Sem snapshot** (`snapshot.mode=no_data`): só eventos criados depois que o conector sobe. Veja a migração abaixo.
@@ -125,6 +129,7 @@ export ORACLE_CDC=true PIX_OUTBOX_MODE=cdc
 docker compose --profile cdc up -d --build   # Oracle em ARCHIVELOG + Kafka + Connect + registro do conector
 curl -s localhost:8083/connectors/pix-outbox/status    # connector e task em RUNNING
 
+python -m pix schemas register
 python -m pix init-db
 python -m pix api
 python -m pix consumer --group ledger         # e os outros grupos, como na opção B
@@ -156,6 +161,26 @@ docker exec -e ORACLE_CDC=true pix-oracle /container-entrypoint-initdb.d/01_cdc_
 
 **Para acompanhar em produção:** o atraso do conector (métrica JMX `MilliSecondsBehindSource`), o espaço da área de archive logs (o Oracle para se ela encher) e o estado em `GET /connectors/pix-outbox/status`. O Debezium entrega pelo-menos-uma-vez: depois de uma queda do Connect, alguns eventos podem sair de novo, e a idempotência dos consumidores cobre isso.
 
+### Eventos Avro e Schema Registry
+
+Os eventos de `pix.payments` são **Avro** com esquema no **Schema Registry** (subject `pix.payments-value`, regra `FULL_TRANSITIVE`). O desenho completo, com as decisões e o passo a passo para evoluir o esquema, está em [`docs/eventos-e-esquemas.md`](docs/eventos-e-esquemas.md). O essencial:
+
+- **Serializado uma vez, na transação do pagamento.** A API grava no `outbox.payload` (agora `BLOB`) os bytes no formato do Registry: `0x00` + id do esquema + Avro. Relay e Debezium só repassam esses bytes. Um evento de 396 bytes em JSON tem 170 em Avro.
+- **O esquema mora no repositório**, em [`src/pix/schemas/pix.payments-value/`](src/pix/schemas/pix.payments-value/), um arquivo por versão (`v1.avsc`, `v2.avsc`...). Arquivo publicado não muda: evoluir é criar o próximo.
+- **Compatibilidade checada em dois lugares:** no `pytest` (todas as versões, contra todas as anteriores, sem Registry) e no próprio Registry, que recusa registrar uma versão incompatível (HTTP 409).
+- **A aplicação não registra esquema sozinha.** `python -m pix schemas register` faz isso antes do deploy; a API só procura o id na subida e não sobe se o esquema não estiver lá. Depois disso, uma queda do Registry não afeta os pagamentos (o id fica em cache).
+- **Consumidores leem Avro e JSON.** É o que permite migrar sem parar (consumidores primeiro, depois `PIX_EVENT_FORMAT=avro` no produtor). Se o Registry estiver fora quando um consumidor precisa de um esquema novo, ele espera e tenta de novo, em vez de mandar a mensagem para a DLT.
+- **Mudança que quebra** (renomear, trocar tipo) não é versão nova do mesmo subject: é um tópico novo (`pix.payments.v2`) e `version` = 2 no envelope.
+
+```bash
+python -m pix schemas check             # compatibilidade entre as versões locais
+python -m pix schemas check --registry  # e contra o que já está no Registry
+python -m pix schemas register          # registra as versões em ordem e fixa FULL_TRANSITIVE no subject
+curl -s localhost:8081/subjects/pix.payments-value/versions
+```
+
+**Migrar um banco existente.** Bancos criados antes desta versão têm `outbox.payload` em `CLOB`, e o `init-db` para com uma mensagem. Em desenvolvimento, recrie o banco (`docker compose down -v`). Num banco que importa, siga "Migrar um banco existente para Avro" em [`docs/eventos-e-esquemas.md`](docs/eventos-e-esquemas.md#migrar-um-banco-existente-para-avro).
+
 ### Resumo por LLM (opcional)
 
 ```bash
@@ -174,6 +199,9 @@ src/pix/
   repo_oracle.py    persistência Oracle (transação única, outbox, idempotência)
   repo_memory.py    mesma semântica em memória (testes e demo)
   relay.py          outbox -> Kafka (polling; no modo CDC quem publica é o Debezium)
+  events.py         serialização dos eventos: Avro + Schema Registry, leitura dupla Avro/JSON
+  schema_compat.py  checagem de compatibilidade de esquemas Avro (offline, mesmas regras do Registry)
+  schemas/          esquemas Avro versionados (um arquivo por versão, nunca editado depois de publicado)
   kafka_io.py       produtor/consumidor confluent-kafka + barramento em processo
   consumers.py      ledger, notificações, PLD, fraude (idempotentes, retry, DLT)
   ai/               features, modelo, política determinística, resumo
@@ -182,13 +210,15 @@ src/pix/
 docker/
   debezium/         imagem do Kafka Connect + Debezium e o conector do outbox
   oracle/init/      preparo do Oracle para CDC (ARCHIVELOG, usuário do LogMiner)
-tests/              32 testes (API, outbox/consumidores, IA/política, CDC)
+tests/              58 testes (API, outbox/consumidores, IA/política, CDC, eventos/esquemas)
 docs/               diagrama e pesquisa
 ```
 
 ## O que foi verificado (e o que não foi)
 
 **Verificado** no desenvolvimento: os 24 testes e o `pix demo` passam; a API sobe e responde (backend em memória); o código compila; `python-oracledb` 26.2, `confluent-kafka` 2.16, FastAPI e scikit-learn instalam e importam.
+
+**Avro + Schema Registry executado com Docker** (dez/2026): `cp-schema-registry` 8.4.1, `apache/kafka` 4.3.1, Debezium 3.8.0.Final, `gvenzl/oracle-free:23-slim`. Modo CDC: 11 Pix viraram 11 mensagens Avro em `pix.payments` (170 bytes no `BLOB` do Oracle e os mesmos 170 no Kafka, começando por `0x00` + id 1), nenhuma na DLT, ledger com 18 lançamentos. Com o Registry parado: a API continuou aceitando Pix (id em cache) e um consumidor recém-iniciado esperou, tentou de novo e processou quando o Registry voltou, sem DLT. Modo polling: o `pix relay` publicou os bytes Avro e os consumidores processaram; com `PIX_EVENT_FORMAT=json`, mensagens JSON e Avro no mesmo tópico foram lidas sem erro. O Registry recusou (HTTP 409) uma v2 com campo obrigatório novo, e a checagem local deu o mesmo resultado do Registry em cinco mudanças de teste. A imagem do Connect foi montada com o plugin baixado fora do `docker build` (a rede do ambiente bloqueia o download dentro dele).
 
 **Outbox particionado executado com Docker** (dez/2026), banco novo, Debezium 3.8 em `online_catalog`: o `CREATE TABLE` particionado passou pelo conector; 12 Pix viraram 12 mensagens; o job `PIX_PURGE_OUTBOX` apagou as partições de 3, 4 e 5 dias atrás e manteve as de 2 dias e de hoje, sem gerar mensagem e com o conector em `RUNNING`; um Pix depois da limpeza saiu normalmente; no modo polling, o `purge-outbox` pulou o dia com evento pendente e apagou depois que ele foi publicado; o `pix relay` publicou e marcou eventos na tabela particionada. A conversão `ONLINE` de uma tabela antiga derrubou a task do conector (veja "Migrar um outbox sem partição").
 
@@ -217,11 +247,11 @@ Reavaliar se ninguém usar o modo polling fora da demo durante dois ciclos: aí 
 | Feito | Debezium (CDC) publicando o outbox | **Concluído** (PR #1) |
 | Feito | Outbox particionado por dia + limpeza por job no Oracle; relay mantido como reserva | **Concluído** |
 | Agora | Testes de integração com `testcontainers` (Oracle + Kafka + Connect), para pegar regressões como a da conversão `ONLINE` no CI | Não iniciado |
-| Próximo | Schema Registry (Avro/Protobuf) e versionamento de eventos | Não iniciado |
+| Feito | Schema Registry (Avro) e versionamento de eventos: esquema versionado no repo, `FULL_TRANSITIVE`, leitura dupla Avro/JSON | **Concluído** |
 | Próximo | Métricas e alertas do CDC: atraso do conector, área de archive logs, falha do job de limpeza | Não iniciado |
 | Depois | Tracing (OpenTelemetry) ponta a ponta e avaliação contínua do modelo | Não iniciado |
 
-**Riscos e dependências:** os testes de integração dependem de imagens Oracle grandes no CI (avaliar tempo de execução e cache); o Schema Registry muda o contrato dos consumidores e deve vir depois dos testes de integração.
+**Riscos e dependências:** os testes de integração dependem de imagens Oracle grandes no CI (avaliar tempo de execução e cache) e agora devem subir também o Schema Registry. O Schema Registry entrou antes deles; o que os testes de integração devem cobrir dele está em "O que foi verificado".
 
 ## Licença
 

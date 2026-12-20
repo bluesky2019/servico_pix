@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 
 from .config import Settings
 from .consumers import HANDLERS, Context, process_with_retry
 from .domain import OutboxRow
+from .events import RegistryUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ class KafkaPublisher:
             while True:
                 try:
                     self._p.produce(
-                        topic, key=r.key, value=r.payload.encode("utf-8"),
+                        topic, key=r.key, value=r.payload,
                         headers=[("event_id", r.event_id.encode()), ("event_type", r.event_type.encode())],
                         on_delivery=lambda err, msg, s=r.seq: on_delivery(err, msg, s),
                     )
@@ -53,7 +53,7 @@ class KafkaPublisher:
 
 def run_consumer(group: str, ctx: Context, stop: threading.Event) -> None:
     """Consome o tópico de pagamentos para UM grupo (ledger, notifications, aml, fraud)."""
-    from confluent_kafka import Consumer, Producer
+    from confluent_kafka import Consumer, Producer, TopicPartition
 
     s = ctx.settings
     handler = HANDLERS[group]
@@ -76,9 +76,15 @@ def run_consumer(group: str, ctx: Context, stop: threading.Event) -> None:
                 continue
             error: Exception | None
             try:
-                event = json.loads(msg.value())
+                event = ctx.codec.decode(msg.value())  # Avro (Schema Registry) ou JSON legado
                 error = process_with_retry(lambda: handler(ctx, event))
-            except (ValueError, KeyError) as exc:  # mensagem malformada: vai direto para a DLT
+            except RegistryUnavailable as exc:
+                # Não é culpa da mensagem: volta o offset e tenta de novo, sem DLT e sem commit.
+                log.warning("Schema Registry indisponível (%s); nova tentativa em 2 s", exc)
+                consumer.seek(TopicPartition(msg.topic(), msg.partition(), msg.offset()))
+                stop.wait(2)
+                continue
+            except (ValueError, KeyError) as exc:  # malformada ou esquema desconhecido: direto para a DLT
                 error = exc
             if error is not None:
                 dlt.produce(s.dlt_topic, key=msg.key(), value=msg.value(),
@@ -102,7 +108,7 @@ class InProcessPublisher:
         for r in rows:
             if r.seq in self.fail_seqs:
                 continue
-            event = json.loads(r.payload)
+            event = self.ctx.codec.decode(r.payload)
             for group, handler in HANDLERS.items():
                 err = process_with_retry(lambda h=handler: h(self.ctx, event), attempts=1, backoff=0)
                 if err is not None:

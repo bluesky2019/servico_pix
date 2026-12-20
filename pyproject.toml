@@ -14,13 +14,13 @@ dependencies = [
   "uvicorn[standard]>=0.30",
   "pydantic>=2.7",
   "oracledb>=26.2,<27",
-  "confluent-kafka>=2.6",
+  "confluent-kafka[avro,schemaregistry]>=2.16,<3",  # Avro + cliente do Schema Registry
 ]
 
 [project.optional-dependencies]
 ai = ["scikit-learn>=1.5", "numpy>=1.26"]
 llm = ["anthropic>=0.40"]
-dev = ["pytest>=8", "httpx>=0.27", "scikit-learn>=1.5", "numpy>=1.26"]
+dev = ["pytest>=8", "httpx>=0.27", "scikit-learn>=1.5", "numpy>=1.26", "avro>=1.12"]  # avro: checagem de compatibilidade
 
 [project.scripts]
 pix = "pix.__main__:main"
@@ -29,7 +29,7 @@ pix = "pix.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pix = ["static/*", "sql/*"]
+pix = ["static/*", "sql/*", "schemas/*/*.avsc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

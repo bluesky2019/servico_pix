@@ -35,7 +35,11 @@ def test_conector_publica_no_mesmo_topico_e_chave_do_relay():
     # Mesmo tópico, mesma chave (pagador) e mesmos headers que o relay por polling.
     assert CONNECTOR["transforms.outbox.route.topic.replacement"] == Settings().topic
     assert CONNECTOR["transforms.outbox.table.field.event.key"] == "AGGREGATE_ID"
-    assert CONNECTOR["value.converter"].endswith("StringConverter")  # payload chega intacto
+    # Bytes do payload (Avro com id do esquema) passam intactos, iguais aos do relay.
+    assert CONNECTOR["value.converter"] == "io.debezium.converters.BinaryDataConverter"
+    assert CONNECTOR["binary.handling.mode"] == "bytes"
+    # Heartbeats do Debezium não são bytes: precisam de um conversor delegado.
+    assert CONNECTOR["value.converter.delegate.converter.type"].endswith("JsonConverter")
     assert CONNECTOR["table.include.list"] == "PIX.OUTBOX"
 
 
