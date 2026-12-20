@@ -31,6 +31,8 @@ oracledb.defaults.fetch_lobs = False
 
 _UNIQUE_VIOLATION = 1  # ORA-00001
 _NAME_IN_USE = 955  # ORA-00955
+_SUPPLEMENTAL_LOG_EXISTS = 32588  # ORA-32588 (log suplementar da tabela já configurado)
+_IGNORABLE_DDL = {_NAME_IN_USE, _SUPPLEMENTAL_LOG_EXISTS}
 
 
 def _ora_code(exc: Exception) -> int | None:
@@ -78,7 +80,7 @@ class OracleRepo:
                 try:
                     cur.execute(stmt)
                 except oracledb.DatabaseError as exc:
-                    if _ora_code(exc) != _NAME_IN_USE:
+                    if _ora_code(exc) not in _IGNORABLE_DDL:
                         raise
 
     def seed_demo(self) -> None:
@@ -205,6 +207,21 @@ class OracleRepo:
             cur.executemany("UPDATE outbox SET published_at = SYSTIMESTAMP WHERE seq = :s",
                             [{"s": s} for s in seqs])
             conn.commit()
+
+    def purge_outbox(self, older_than_hours: int, only_published: bool) -> int:
+        """Apaga eventos com mais de `older_than_hours` horas. No modo polling, só os já publicados.
+
+        No modo CDC o Debezium lê o INSERT do redo log; a linha não é mais necessária depois
+        disso. O DELETE gera eventos de remoção que o conector descarta (`skipped.operations`).
+        """
+        # Compara no relógio do próprio banco (created_at usa DEFAULT SYSTIMESTAMP).
+        sql = "DELETE FROM outbox WHERE created_at < SYSTIMESTAMP - NUMTODSINTERVAL(:h, 'HOUR')"
+        if only_published:
+            sql += " AND published_at IS NOT NULL"
+        with self.pool.acquire() as conn, conn.cursor() as cur:
+            cur.execute(sql, h=older_than_hours)
+            conn.commit()
+            return cur.rowcount
 
     # ---- consumidores idempotentes: efeito + registro na MESMA transação
     def _once(self, cur, consumer: str, event_id: str) -> bool:
@@ -342,6 +359,8 @@ class OracleRepo:
             for name, sql in q.items():
                 cur.execute(sql)
                 out[name] = int(cur.fetchone()[0])
+            if self.settings.outbox_mode == "cdc":
+                out["outbox_pending"] = None  # em CDC, published_at não é usado: o atraso fica no Debezium
             return out
 
 

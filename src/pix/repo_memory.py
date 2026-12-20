@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from .domain import (
@@ -88,7 +88,7 @@ class MemoryRepo:
             self._seq += 1
             self.outbox.append({"seq": self._seq, "event_id": envelope["event_id"], "event_type": etype,
                                 "key": str(d.payer_account_id), "payload": json.dumps(envelope),
-                                "published": False})
+                                "published": False, "created_at": datetime.now(timezone.utc)})
             return payment
 
     # ---- outbox ----------------------------------------------------------
@@ -102,6 +102,16 @@ class MemoryRepo:
             for r in self.outbox:
                 if r["seq"] in seqs:
                     r["published"] = True
+
+    def purge_outbox(self, older_than_hours: int, only_published: bool) -> int:
+        """Apaga eventos mais velhos que o prazo (em CDC o Debezium já os leu do redo log)."""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=older_than_hours)
+        with self._lock:
+            keep = [r for r in self.outbox
+                    if r["created_at"] >= cutoff or (only_published and not r["published"])]
+            removed = len(self.outbox) - len(keep)
+            self.outbox = keep
+            return removed
 
     def pending_outbox(self) -> int:
         return sum(1 for r in self.outbox if not r["published"])

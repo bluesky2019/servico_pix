@@ -1,0 +1,43 @@
+{
+  "name": "pix-outbox",
+  "config": {
+    "connector.class": "io.debezium.connector.oracle.OracleConnector",
+    "tasks.max": "1",
+
+    "database.hostname": "oracle",
+    "database.port": "1521",
+    "database.user": "c##dbzuser",
+    "database.password": "${env:DBZ_PASSWORD}",
+    "database.dbname": "FREE",
+    "database.pdb.name": "FREEPDB1",
+
+    "topic.prefix": "pixcdc",
+    "table.include.list": "PIX.OUTBOX",
+    "snapshot.mode": "no_data",
+    "skipped.operations": "u,d,t",
+    "tombstones.on.delete": "false",
+    "include.schema.changes": "false",
+    "lob.enabled": "true",
+    "log.mining.strategy": "online_catalog",
+    "heartbeat.interval.ms": "10000",
+    "topic.creation.default.partitions": "1",
+    "topic.creation.default.replication.factor": "1",
+
+    "schema.history.internal.kafka.bootstrap.servers": "kafka:19092",
+    "schema.history.internal.kafka.topic": "pixcdc.schema-history",
+    "schema.history.internal.store.only.captured.tables.ddl": "true",
+
+    "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+    "value.converter": "org.apache.kafka.connect.storage.StringConverter",
+
+    "transforms": "outbox",
+    "transforms.outbox.type": "io.debezium.transforms.outbox.EventRouter",
+    "transforms.outbox.table.field.event.id": "EVENT_ID",
+    "transforms.outbox.table.field.event.key": "AGGREGATE_ID",
+    "transforms.outbox.table.field.event.payload": "PAYLOAD",
+    "transforms.outbox.route.by.field": "EVENT_TYPE",
+    "transforms.outbox.route.topic.replacement": "pix.payments",
+    "transforms.outbox.table.fields.additional.placement": "EVENT_ID:header:event_id,EVENT_TYPE:header:event_type",
+    "transforms.outbox.table.expand.json.payload": "false"
+  }
+}

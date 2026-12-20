@@ -172,7 +172,7 @@ async function refresh() {
     const set = (id, v) => { $(id).firstChild.textContent = v; };
     set("sSettled", stats.payments_settled); set("sLedger", stats.ledger_entries); set("sAlerts", stats.alerts_pending);
     $("sRejected").textContent = stats.payments_rejected; $("sNotif").textContent = stats.notifications;
-    $("sAml").textContent = stats.aml_flags; $("sOutbox").textContent = stats.outbox_pending; $("sDecisions").textContent = stats.ai_decisions;
+    $("sAml").textContent = stats.aml_flags; $("sOutbox").textContent = stats.outbox_pending ?? "CDC"; $("sDecisions").textContent = stats.ai_decisions;
     renderPayments(pays); renderAlerts(als);
     $("dot").classList.remove("off"); $("liveText").textContent = "atualizado " + new Date().toLocaleTimeString("pt-BR");
   } catch (e) { $("dot").classList.add("off"); $("liveText").textContent = "sem conexão com a API"; }
