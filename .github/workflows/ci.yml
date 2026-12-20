@@ -3,9 +3,17 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python-version: ["3.11", "3.13"]
@@ -17,3 +25,23 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
       - run: python -m pix demo
+
+  # Oracle e Kafka de verdade, em contêineres (testcontainers). O runner do GitHub já tem Docker.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ORACLE_IMAGE: gvenzl/oracle-free:23-slim
+      KAFKA_IMAGE: apache/kafka:4.3.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[integration]"
+      - name: Baixar imagens (em paralelo, fora do tempo dos testes)
+        run: |
+          docker pull -q "$ORACLE_IMAGE" &
+          docker pull -q "$KAFKA_IMAGE" &
+          wait
+      - run: pytest -m integration -v --durations=10
