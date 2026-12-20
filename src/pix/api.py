@@ -35,10 +35,10 @@ class ResolveBody(BaseModel):
     analyst: str = Field(min_length=2, max_length=80)
 
 
-def create_app(repo=None, settings: Settings | None = None) -> FastAPI:
+def create_app(repo=None, settings: Settings | None = None, clock=None) -> FastAPI:
     settings = settings or Settings.from_env()
     repo = repo or build_repo(settings)
-    service = PixService(repo, settings)
+    service = PixService(repo, settings, clock) if clock else PixService(repo, settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
