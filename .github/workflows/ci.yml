@@ -16,4 +16,5 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
+      - run: python -m pix schemas check   # esquemas Avro compatíveis entre versões (FULL_TRANSITIVE)
       - run: python -m pix demo

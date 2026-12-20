@@ -23,9 +23,10 @@ from .domain import (
     payment_event,
 )
 from .errors import IdempotencyConflict
+from .events import EventCodec, build_codec
 from .repo_memory import DEMO_ACCOUNTS, DEMO_KEYS
 
-# NUMBER -> Decimal (dinheiro nunca em float) e CLOB -> str.
+# NUMBER -> Decimal (dinheiro nunca em float), CLOB -> str e BLOB -> bytes.
 oracledb.defaults.fetch_decimals = True
 oracledb.defaults.fetch_lobs = False
 
@@ -75,8 +76,9 @@ def _dicts(cur) -> list[dict]:
 
 
 class OracleRepo:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, codec: EventCodec | None = None) -> None:
         self.settings = settings
+        self.codec = codec or build_codec(settings)
         self.pool = oracledb.create_pool(
             user=settings.oracle_user,
             password=settings.oracle_password,
@@ -103,6 +105,7 @@ class OracleRepo:
                     if _ora_code(exc) not in _IGNORABLE_DDL:
                         raise
             self._ensure_outbox_partitioned(cur)
+            self._ensure_outbox_binary(cur)
             for block in _plsql_blocks("sql/outbox_purge.sql"):
                 cur.execute(block)
             self._schedule_outbox_purge(cur)
@@ -122,6 +125,22 @@ class OracleRepo:
             "A tabela OUTBOX existe sem partição por dia. Em desenvolvimento, recrie o banco "
             "(docker compose down -v). Em um banco que importa, siga 'Migrar um outbox sem "
             "partição' no README."
+        )
+
+    @staticmethod
+    def _ensure_outbox_binary(cur) -> None:
+        """Recusa seguir com o outbox antigo, de payload CLOB/JSON (antes do Schema Registry).
+
+        O evento Avro é binário e vai num BLOB. Trocar o tipo da coluna exige recriar a tabela,
+        e isso não fazemos sozinhos por causa do Debezium (veja 'Migrar para Avro' no README)."""
+        cur.execute("SELECT data_type FROM user_tab_columns WHERE table_name = 'OUTBOX' AND column_name = 'PAYLOAD'")
+        row = cur.fetchone()
+        if row is None or row[0] == "BLOB":
+            return
+        raise RuntimeError(
+            f"A coluna OUTBOX.PAYLOAD é {row[0]}; esta versão grava eventos Avro num BLOB. Em "
+            "desenvolvimento, recrie o banco (docker compose down -v). Em um banco que importa, "
+            "siga 'Migrar para Avro' no README."
         )
 
     def _schedule_outbox_purge(self, cur) -> None:
@@ -244,10 +263,11 @@ class OracleRepo:
                 s=status, r=reason, t=_naive_utc(d.created_at) if status == ACSC else None, e=d.end_to_end_id,
             )
             etype, envelope = payment_event(d, status, reason)
+            cur.setinputsizes(pl=oracledb.DB_TYPE_BLOB)
             cur.execute(
                 """INSERT INTO outbox (event_id, event_type, aggregate_id, payload)
                    VALUES (:eid, :et, :agg, :pl)""",
-                eid=envelope["event_id"], et=etype, agg=str(d.payer_account_id), pl=json.dumps(envelope),
+                eid=envelope["event_id"], et=etype, agg=str(d.payer_account_id), pl=self.codec.encode(envelope),
             )
             conn.commit()
             return Payment(d.end_to_end_id, status, reason, d.payer_account_id, d.payee_account_id,

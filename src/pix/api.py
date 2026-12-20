@@ -38,6 +38,10 @@ class ResolveBody(BaseModel):
 def create_app(repo=None, settings: Settings | None = None, clock=None) -> FastAPI:
     settings = settings or Settings.from_env()
     repo = repo or build_repo(settings)
+    # Resolve o id do esquema Avro na subida: Registry fora ou esquema não registrado
+    # derruba a API agora, e não no meio da transação do primeiro Pix.
+    if getattr(repo, "codec", None) is not None:
+        repo.codec.warm_up()
     service = PixService(repo, settings, clock) if clock else PixService(repo, settings)
 
     @asynccontextmanager

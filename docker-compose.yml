@@ -1,4 +1,4 @@
-# Infraestrutura local: Oracle AI Database 26ai Free + Kafka (KRaft, sem ZooKeeper).
+# Infraestrutura local: Oracle AI Database 26ai Free + Kafka (KRaft, sem ZooKeeper) + Schema Registry.
 # Modo CDC (opcional): `ORACLE_CDC=true docker compose --profile cdc up -d --build` sobe também o
 # Kafka Connect com o Debezium e registra o conector do outbox. Veja "Outbox via Debezium" no README.
 # Atenção: imagens não foram executadas pelo autor deste repositório no ambiente de desenvolvimento
@@ -75,6 +75,31 @@ services:
         # Histórico de esquema do Debezium (só usado no modo CDC): 1 partição, sem expirar.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
           --topic pixcdc.schema-history --partitions 1 --replication-factor 1 --config retention.ms=-1
+
+  # Schema Registry: guarda os esquemas Avro dos eventos (no próprio Kafka, tópico _schemas) e
+  # recusa versões incompatíveis. Registre com `python -m pix schemas register`.
+  schema-registry:
+    image: ${SCHEMA_REGISTRY_IMAGE:-confluentinc/cp-schema-registry:8.4.1}
+    container_name: pix-schema-registry
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:19092
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC: _schemas
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR: 1   # 1 broker na demo; em produção, 3
+      SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL: full_transitive   # padrão para subjects novos
+    healthcheck:
+      # A imagem não traz curl nem wget: uma requisição HTTP crua pelo /dev/tcp do bash.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8081 && printf 'GET /subjects HTTP/1.0\r\n\r\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
 
   # ---- Modo CDC (profile "cdc"): Debezium lê o redo log do Oracle e publica o outbox ----
   connect:

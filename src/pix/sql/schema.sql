@@ -43,10 +43,11 @@ CREATE TABLE outbox (
   event_id     VARCHAR2(36) NOT NULL,
   event_type   VARCHAR2(60) NOT NULL,
   aggregate_id VARCHAR2(40) NOT NULL,
-  payload      CLOB NOT NULL,
+  -- Evento já serializado (Avro no wire format do Schema Registry, ou JSON legado). Relay e
+  -- Debezium publicam estes bytes sem mexer neles (veja src/pix/events.py).
+  payload      BLOB NOT NULL,
   created_at   TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
-  published_at TIMESTAMP,
-  CONSTRAINT ck_outbox_json CHECK (payload IS JSON)
+  published_at TIMESTAMP
 )
 PARTITION BY RANGE (created_at) INTERVAL (NUMTODSINTERVAL(1, 'DAY'))
   (PARTITION p_inicial VALUES LESS THAN (TIMESTAMP '2026-01-01 00:00:00'));

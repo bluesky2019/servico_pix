@@ -80,7 +80,7 @@ class OutboxRow:
     event_id: str
     event_type: str
     key: str
-    payload: str
+    payload: bytes  # evento já serializado (Avro com id do esquema, ou JSON legado)
 
 
 @dataclass

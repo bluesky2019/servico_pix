@@ -1,0 +1,31 @@
+{
+  "type": "record",
+  "name": "PaymentEvent",
+  "namespace": "br.exemplo.pix.events",
+  "doc": "Fato de pagamento Pix publicado pelo outbox (liquidado ou rejeitado). Simulação educacional.",
+  "fields": [
+    {"name": "event_id", "type": {"type": "string", "logicalType": "uuid"},
+     "doc": "Identificador único do evento; chave de idempotência dos consumidores."},
+    {"name": "type", "type": "string",
+     "doc": "pix.payment.settled ou pix.payment.rejected. String, não enum: um símbolo novo de enum quebra leitores antigos."},
+    {"name": "version", "type": "int",
+     "doc": "Versão MAIOR do contrato (muda só com quebra, junto com um tópico novo). Evoluções compatíveis viram versões no Schema Registry."},
+    {"name": "occurred_at", "type": {"type": "long", "logicalType": "timestamp-micros"},
+     "doc": "Instante do pagamento, em UTC."},
+    {"name": "correlation_id", "type": "string"},
+    {"name": "data", "type": {
+      "type": "record",
+      "name": "PaymentData",
+      "fields": [
+        {"name": "end_to_end_id", "type": "string"},
+        {"name": "status", "type": "string", "doc": "ACSC (liquidado) ou RJCT (rejeitado), nomenclatura ISO 20022."},
+        {"name": "reason", "type": ["null", "string"], "default": null, "doc": "Motivo da rejeição; nulo quando liquidado."},
+        {"name": "payer_account_id", "type": "long"},
+        {"name": "payee_account_id", "type": "long"},
+        {"name": "payee_key", "type": "string"},
+        {"name": "amount", "type": {"type": "bytes", "logicalType": "decimal", "precision": 15, "scale": 2},
+         "doc": "Valor em reais, decimal exato (NUMBER(15,2) no Oracle), nunca float."}
+      ]
+    }}
+  ]
+}

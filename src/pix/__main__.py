@@ -80,6 +80,48 @@ def cmd_purge_outbox(settings: Settings, args) -> None:
           f"{', só dias sem evento pendente' if only_published else ''}).")
 
 
+def cmd_schemas(settings: Settings, args) -> None:
+    """Governança do esquema: `check` (compatibilidade, local e opcionalmente no Registry) e
+    `register` (registra as versões em ordem e fixa a regra de compatibilidade do subject)."""
+    from .events import registry_client, schema_history, subject_for
+    from .schema_compat import check_history
+
+    subject, level = subject_for(settings.topic), settings.schema_compatibility
+    history = schema_history(subject)
+    versions = [s for _, s in history]
+    problems = check_history(versions, level)
+    if problems:
+        raise SystemExit(f"{subject}: versões locais incompatíveis ({level}):\n  " + "\n  ".join(problems))
+    print(f"{subject}: {len(versions)} versão(ões) local(is), compatíveis entre si ({level}).")
+    if args.action == "check" and not args.registry:
+        return
+
+    from confluent_kafka.schema_registry import Schema, SchemaRegistryError
+
+    client = registry_client(settings.schema_registry_url, settings.schema_registry_basic_auth)
+    latest = Schema(versions[-1], "AVRO")
+    if args.action == "check":
+        try:
+            ok = client.test_compatibility(subject, latest)
+        except SchemaRegistryError as exc:
+            if exc.error_code != 40401:  # subject ainda não existe: qualquer esquema serve
+                raise
+            ok = True
+        if not ok:
+            raise SystemExit(f"{subject}: o Registry recusaria a v{len(versions)} (regra do subject).")
+        print(f"{subject}: o Registry em {settings.schema_registry_url} aceita a v{len(versions)}.")
+        return
+
+    client.set_compatibility(subject, level)
+    for n, text in history:
+        try:
+            schema_id = client.register_schema(subject, Schema(text, "AVRO"), normalize_schemas=True)
+        except SchemaRegistryError as exc:
+            raise SystemExit(f"{subject}: o Registry recusou a v{n}: {exc}") from exc
+        print(f"{subject}: v{n} registrada (id {schema_id}).")
+    print(f"{subject}: compatibilidade {level}.")
+
+
 def cmd_consumer(settings: Settings, args) -> None:
     from .kafka_io import run_consumer
     from .repo_base import build_repo
@@ -106,12 +148,16 @@ def cmd_simulate(settings: Settings, args) -> None:
 
 def cmd_demo(settings: Settings, _args) -> None:
     """Roda os três ramos em um único processo, sem Docker (memória + barramento em processo)."""
+    from .events import build_codec
     from .kafka_io import InProcessPublisher
     from .repo_memory import MemoryRepo
     from .service import PixService
 
-    settings = replace(settings, backend="memory")
-    repo = MemoryRepo()
+    # Registry em memória: a demo grava e lê Avro de verdade, com id de esquema, sem Docker.
+    settings = replace(settings, backend="memory", schema_registry_url="mock://pix-demo")
+    codec = build_codec(settings)
+    codec.warm_up()
+    repo = MemoryRepo(codec)
     repo.seed_demo()
     ctx = Context(repo, settings)
     # Relógio determinístico: 14h (horário local) avançando 1 s por chamada, para a demo não
@@ -133,7 +179,8 @@ def cmd_demo(settings: Settings, _args) -> None:
     sent = 0
     while (n := relay_once(repo, bus, settings.topic)):
         sent += n
-    print(f"\n[kafka] {sent} eventos publicados e entregues a {', '.join(HANDLERS)}")
+    print(f"\n[kafka] {sent} eventos publicados ({codec.format}, subject {codec.subject}) "
+          f"e entregues a {', '.join(HANDLERS)}")
     s = repo.stats()
     print(f"[ledger] {s['ledger_entries']} lançamentos | [notificações] {s['notifications']} "
           f"| [PLD] {s['aml_flags']} sinalizações")
@@ -154,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     po = sub.add_parser("purge-outbox", help="apaga agora as partições antigas do outbox (o job diário já faz isso)")
     po.add_argument("--retention-days", type=int, default=None,
                     help="padrão: PIX_OUTBOX_RETENTION_DAYS (2)")
+    sc = sub.add_parser("schemas", help="confere e registra o esquema Avro dos eventos no Schema Registry")
+    sc.add_argument("action", choices=["check", "register"])
+    sc.add_argument("--registry", action="store_true", help="check: pergunta também ao Schema Registry")
     c = sub.add_parser("consumer", help="consome o tópico para um grupo")
     c.add_argument("--group", choices=sorted(HANDLERS), required=True)
     s = sub.add_parser("simulate", help="dispara cenários contra a API")
@@ -162,8 +212,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     settings = Settings.from_env()
-    {"init-db": cmd_init_db, "api": cmd_api, "relay": cmd_relay, "purge-outbox": cmd_purge_outbox, "consumer": cmd_consumer,
-     "simulate": cmd_simulate, "demo": cmd_demo}[args.cmd](settings, args)
+    {"init-db": cmd_init_db, "api": cmd_api, "relay": cmd_relay, "purge-outbox": cmd_purge_outbox,
+     "schemas": cmd_schemas, "consumer": cmd_consumer, "simulate": cmd_simulate,
+     "demo": cmd_demo}[args.cmd](settings, args)
     return 0
 
 
