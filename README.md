@@ -63,8 +63,31 @@ A pesquisa completa, com fontes e a lista do que **não** foi verificado, está 
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 python -m pix demo      # roda os 3 ramos em um processo (memória + barramento em processo)
-pytest -q               # 32 testes
+pytest -q               # 35 testes rápidos (memória, sem Docker)
 ```
+
+### Testes de integração (Oracle + Kafka em contêineres)
+
+Rodam o código contra um Oracle 26ai Free e um Kafka (KRaft) de verdade, que o
+[`testcontainers`](https://testcontainers-python.readthedocs.io/) sobe e derruba sozinho. Precisa de Docker.
+
+```bash
+pip install -e ".[integration]"
+pytest -m integration -v    # 22 testes; ~30 s com as imagens já baixadas
+```
+
+O `pytest` sem `-m` continua rodando só os testes rápidos. No CI, o job `integration` roda estes testes
+em todo push e PR. Imagens: `ORACLE_IMAGE` (padrão `gvenzl/oracle-free:23-slim`) e `KAFKA_IMAGE`
+(padrão `apache/kafka:4.3.1`). Sem Docker, os testes são pulados na máquina local e falham no CI.
+
+| Arquivo | O que cobre |
+|---|---|
+| `test_oracle_schema.py` | `init-db` reexecutável; outbox particionado por dia com índice `LOCAL` e log suplementar; job `PIX_PURGE_OUTBOX` com a retenção e o modo certos; recusa de um outbox antigo sem partição |
+| `test_oracle_payments.py` | transação única (pagamento + saldos + outbox) pela API; saldo insuficiente; repetição e conflito de `Idempotency-Key`; 20 Pix simultâneos sem saldo negativo (`FOR UPDATE`); transferências cruzadas sem deadlock |
+| `test_outbox_purge.py` | `purge_outbox` nos modos polling e CDC; a partição âncora nunca sai; índices utilizáveis depois do `DROP PARTITION`; o job agendado executado de verdade |
+| `test_kafka_flow.py` | relay publicando no Kafka com chave e headers; ordem por pagador; os 4 consumidores gravando no Oracle; reentrega sem efeito em dobro; mensagem malformada na DLT |
+
+Cada teste começa com as tabelas limpas e usa tópicos próprios; os contêineres sobem uma vez por sessão.
 
 ### B) Completo: Oracle + Kafka + API + painel
 
@@ -182,7 +205,8 @@ src/pix/
 docker/
   debezium/         imagem do Kafka Connect + Debezium e o conector do outbox
   oracle/init/      preparo do Oracle para CDC (ARCHIVELOG, usuário do LogMiner)
-tests/              32 testes (API, outbox/consumidores, IA/política, CDC)
+tests/              35 testes rápidos (API, outbox/consumidores, IA/política, CDC)
+  integration/      22 testes com Oracle e Kafka reais (testcontainers)
 docs/               diagrama e pesquisa
 ```
 
@@ -193,6 +217,8 @@ docs/               diagrama e pesquisa
 **Outbox particionado executado com Docker** (dez/2026), banco novo, Debezium 3.8 em `online_catalog`: o `CREATE TABLE` particionado passou pelo conector; 12 Pix viraram 12 mensagens; o job `PIX_PURGE_OUTBOX` apagou as partições de 3, 4 e 5 dias atrás e manteve as de 2 dias e de hoje, sem gerar mensagem e com o conector em `RUNNING`; um Pix depois da limpeza saiu normalmente; no modo polling, o `purge-outbox` pulou o dia com evento pendente e apagou depois que ele foi publicado; o `pix relay` publicou e marcou eventos na tabela particionada. A conversão `ONLINE` de uma tabela antiga derrubou a task do conector (veja "Migrar um outbox sem partição").
 
 **Modo CDC executado com Docker** (dez/2026): `gvenzl/oracle-free:23-slim` com o script de preparo, `apache/kafka` 4.3.1, Debezium 3.8.0.Final. O `init-db`, a API, os quatro consumidores e o `pix simulate` rodaram contra Oracle e Kafka reais: 12 pagamentos geraram 12 mensagens em `pix.payments` com chave e headers corretos, nenhuma na DLT, cerca de 3 s do commit ao lançamento no ledger; depois de reiniciar o Connect, um novo Pix saiu uma vez só; o `purge-outbox` não gerou mensagens. A imagem do Connect foi montada com o mesmo plugin do Dockerfile, mas o download dentro do `docker build` não foi exercitado (rede restrita), só o SHA-1.
+
+**Testes de integração** (dez/2026): os 22 testes de `tests/integration` passam, localmente com Docker e no job `integration` do CI, contra `gvenzl/oracle-free:23-slim` e `apache/kafka:4.3.1`. Para conferir que eles pegam regressões, três defeitos foram introduzidos de propósito (sem `FOR UPDATE` no débito, `purge_outbox` ignorando eventos pendentes, mensagem sem chave): cinco testes falharam, como esperado. O Kafka Connect com Debezium ainda não está nesses testes.
 
 **Ainda NÃO executado contra infraestrutura real** (o ambiente de desenvolvimento não tinha Docker): o `docker-compose.yml` (tags, healthchecks e listeners), o `repo_oracle.py` e o `schema.sql` num Oracle de verdade, e o fluxo com um broker Kafka real. Antes de confiar, rode a opção B e corrija o que aparecer. Pontos que merecem atenção:
 
@@ -216,12 +242,13 @@ Reavaliar se ninguém usar o modo polling fora da demo durante dois ciclos: aí 
 |---|---|---|
 | Feito | Debezium (CDC) publicando o outbox | **Concluído** (PR #1) |
 | Feito | Outbox particionado por dia + limpeza por job no Oracle; relay mantido como reserva | **Concluído** |
-| Agora | Testes de integração com `testcontainers` (Oracle + Kafka + Connect), para pegar regressões como a da conversão `ONLINE` no CI | Não iniciado |
+| Feito | Testes de integração com `testcontainers` (Oracle + Kafka) rodando no CI | **Concluído** |
+| Próximo | Estender os testes de integração ao Kafka Connect + Debezium (modo CDC), para pegar regressões como a da conversão `ONLINE` | Não iniciado |
 | Próximo | Schema Registry (Avro/Protobuf) e versionamento de eventos | Não iniciado |
 | Próximo | Métricas e alertas do CDC: atraso do conector, área de archive logs, falha do job de limpeza | Não iniciado |
 | Depois | Tracing (OpenTelemetry) ponta a ponta e avaliação contínua do modelo | Não iniciado |
 
-**Riscos e dependências:** os testes de integração dependem de imagens Oracle grandes no CI (avaliar tempo de execução e cache); o Schema Registry muda o contrato dos consumidores e deve vir depois dos testes de integração.
+**Riscos e dependências:** o Oracle slim baixa e sobe em poucos minutos no CI; o Connect com Debezium exige montar a imagem do `docker/debezium` e ligar o `ARCHIVELOG`, o que deixa esse teste bem mais lento (candidato a job separado ou noturno); o Schema Registry muda o contrato dos consumidores e deve vir depois dos testes de integração.
 
 ## Licença
 
