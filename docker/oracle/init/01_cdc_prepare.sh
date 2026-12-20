@@ -1,0 +1,67 @@
+#!/bin/bash
+# Prepara o Oracle para o Debezium (LogMiner). Roda só no PRIMEIRO start do contêiner
+# (initdb do gvenzl/oracle-free) e só se ORACLE_CDC=true. Para um banco já criado:
+#   docker exec -e ORACLE_CDC=true pix-oracle /container-entrypoint-initdb.d/01_cdc_prepare.sh
+# O que faz: liga ARCHIVELOG, liga o log suplementar mínimo e cria o usuário comum
+# C##DBZUSER com os privilégios de LogMiner da documentação do Debezium.
+# Senha de desenvolvimento: troque DBZ_PASSWORD fora do ambiente local.
+
+if [ "${ORACLE_CDC:-false}" != "true" ]; then
+  echo "CDC: ORACLE_CDC != true, nada a fazer."
+  exit 0
+fi
+
+DBZ_PASSWORD="${DBZ_PASSWORD:-dbz_dev_pwd}"
+RECOVERY_DIR=/opt/oracle/oradata/recovery_area
+mkdir -p "$RECOVERY_DIR"
+
+sqlplus -s / as sysdba <<SQL
+WHENEVER SQLERROR CONTINUE
+ALTER SYSTEM SET db_recovery_file_dest_size = 10G;
+ALTER SYSTEM SET db_recovery_file_dest = '$RECOVERY_DIR' SCOPE=SPFILE;
+SHUTDOWN IMMEDIATE
+STARTUP MOUNT
+ALTER DATABASE ARCHIVELOG;
+ALTER DATABASE OPEN;
+ALTER PLUGGABLE DATABASE ALL OPEN;
+ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;
+ARCHIVE LOG LIST
+
+CREATE TABLESPACE logminer_tbs DATAFILE '/opt/oracle/oradata/FREE/logminer_tbs.dbf'
+  SIZE 25M REUSE AUTOEXTEND ON MAXSIZE UNLIMITED;
+ALTER SESSION SET CONTAINER = FREEPDB1;
+CREATE TABLESPACE logminer_tbs DATAFILE '/opt/oracle/oradata/FREE/FREEPDB1/logminer_tbs.dbf'
+  SIZE 25M REUSE AUTOEXTEND ON MAXSIZE UNLIMITED;
+ALTER SESSION SET CONTAINER = CDB\$ROOT;
+
+CREATE USER c##dbzuser IDENTIFIED BY "$DBZ_PASSWORD"
+  DEFAULT TABLESPACE logminer_tbs QUOTA UNLIMITED ON logminer_tbs CONTAINER=ALL;
+GRANT CREATE SESSION TO c##dbzuser CONTAINER=ALL;
+GRANT SET CONTAINER TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$DATABASE TO c##dbzuser CONTAINER=ALL;
+GRANT FLASHBACK ANY TABLE TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ANY TABLE TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT_CATALOG_ROLE TO c##dbzuser CONTAINER=ALL;
+GRANT EXECUTE_CATALOG_ROLE TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ANY TRANSACTION TO c##dbzuser CONTAINER=ALL;
+GRANT LOGMINING TO c##dbzuser CONTAINER=ALL;
+GRANT CREATE TABLE TO c##dbzuser CONTAINER=ALL;
+GRANT LOCK ANY TABLE TO c##dbzuser CONTAINER=ALL;
+GRANT CREATE SEQUENCE TO c##dbzuser CONTAINER=ALL;
+GRANT EXECUTE ON DBMS_LOGMNR TO c##dbzuser CONTAINER=ALL;
+GRANT EXECUTE ON DBMS_LOGMNR_D TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$LOG TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$LOG_HISTORY TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$LOGMNR_LOGS TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$LOGMNR_CONTENTS TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$LOGMNR_PARAMETERS TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$LOGFILE TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$ARCHIVED_LOG TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$ARCHIVE_DEST_STATUS TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$TRANSACTION TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$MYSTAT TO c##dbzuser CONTAINER=ALL;
+GRANT SELECT ON V_\$STATNAME TO c##dbzuser CONTAINER=ALL;
+EXIT
+SQL
+echo "CDC: Oracle preparado para o Debezium."
+exit 0

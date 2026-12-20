@@ -61,8 +61,22 @@ def cmd_relay(settings: Settings, _args) -> None:
     from .relay import run_relay
     from .repo_base import build_repo
 
+    if settings.outbox_mode == "cdc":
+        # Com o Debezium publicando, um relay em paralelo duplicaria todos os eventos.
+        raise SystemExit("PIX_OUTBOX_MODE=cdc: quem publica o outbox é o Debezium. "
+                         "Use PIX_OUTBOX_MODE=polling para rodar o relay.")
     _setup_logging()
     run_relay(build_repo(settings), KafkaPublisher(settings), settings.topic, _stop_event())
+
+
+def cmd_purge_outbox(settings: Settings, args) -> None:
+    from .repo_base import build_repo
+
+    hours = args.older_than_hours if args.older_than_hours is not None else settings.outbox_retention_hours
+    only_published = settings.outbox_mode == "polling"
+    n = build_repo(settings).purge_outbox(hours, only_published)
+    print(f"{n} eventos removidos do outbox (mais de {hours} h"
+          f"{', só os já publicados' if only_published else ''}).")
 
 
 def cmd_consumer(settings: Settings, args) -> None:
@@ -136,6 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--host", default="127.0.0.1")
     a.add_argument("--port", type=int, default=8000)
     sub.add_parser("relay", help="publica o outbox no Kafka")
+    po = sub.add_parser("purge-outbox", help="apaga eventos antigos do outbox (rode periodicamente)")
+    po.add_argument("--older-than-hours", type=int, default=None,
+                    help="padrão: PIX_OUTBOX_RETENTION_HOURS (24)")
     c = sub.add_parser("consumer", help="consome o tópico para um grupo")
     c.add_argument("--group", choices=sorted(HANDLERS), required=True)
     s = sub.add_parser("simulate", help="dispara cenários contra a API")
@@ -144,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     settings = Settings.from_env()
-    {"init-db": cmd_init_db, "api": cmd_api, "relay": cmd_relay, "consumer": cmd_consumer,
+    {"init-db": cmd_init_db, "api": cmd_api, "relay": cmd_relay, "purge-outbox": cmd_purge_outbox, "consumer": cmd_consumer,
      "simulate": cmd_simulate, "demo": cmd_demo}[args.cmd](settings, args)
     return 0
 

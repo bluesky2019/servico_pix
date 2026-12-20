@@ -1,4 +1,6 @@
 # Infraestrutura local: Oracle AI Database 26ai Free + Kafka (KRaft, sem ZooKeeper).
+# Modo CDC (opcional): `ORACLE_CDC=true docker compose --profile cdc up -d --build` sobe também o
+# Kafka Connect com o Debezium e registra o conector do outbox. Veja "Outbox via Debezium" no README.
 # Atenção: imagens não foram executadas pelo autor deste repositório no ambiente de desenvolvimento
 # (sem Docker). Valide com `docker compose up` e fixe tags/digests do que funcionar.
 name: servico-pix
@@ -15,8 +17,11 @@ services:
       ORACLE_PASSWORD: ${ORACLE_SYS_PASSWORD:-sys_dev_pwd}      # senha de SYS/SYSTEM/PDBADMIN
       APP_USER: pix                                             # usuário da aplicação na FREEPDB1
       APP_USER_PASSWORD: ${ORACLE_PASSWORD:-pix_dev_pwd}
+      ORACLE_CDC: ${ORACLE_CDC:-false}                          # true: ARCHIVELOG + usuário do Debezium (1º start)
+      DBZ_PASSWORD: ${DBZ_PASSWORD:-dbz_dev_pwd}
     volumes:
       - oracle-data:/opt/oracle/oradata
+      - ./docker/oracle/init:/container-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "healthcheck.sh"]
       interval: 10s
@@ -67,6 +72,61 @@ services:
           --topic pix.payments --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
           --topic pix.payments.dlt --partitions 1 --replication-factor 1
+        # Histórico de esquema do Debezium (só usado no modo CDC): 1 partição, sem expirar.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic pixcdc.schema-history --partitions 1 --replication-factor 1 --config retention.ms=-1
+
+  # ---- Modo CDC (profile "cdc"): Debezium lê o redo log do Oracle e publica o outbox ----
+  connect:
+    profiles: ["cdc"]
+    # Imagem própria: apache/kafka + plugin Oracle do Debezium baixado do Maven Central.
+    build:
+      context: ./docker/debezium
+      args:
+        KAFKA_IMAGE: ${KAFKA_IMAGE:-apache/kafka:4.3.1}
+        DEBEZIUM_VERSION: ${DEBEZIUM_VERSION:-3.8.0.Final}
+    image: servico-pix/connect:${DEBEZIUM_VERSION:-3.8.0.Final}
+    container_name: pix-connect
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      oracle:
+        condition: service_healthy
+    ports:
+      - "8083:8083"
+    environment:
+      DBZ_PASSWORD: ${DBZ_PASSWORD:-dbz_dev_pwd}   # lida pelo conector via ${env:DBZ_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8083/connectors"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  connect-register:
+    profiles: ["cdc"]
+    image: servico-pix/connect:${DEBEZIUM_VERSION:-3.8.0.Final}
+    container_name: pix-connect-register
+    depends_on:
+      connect:
+        condition: service_healthy
+    restart: "no"
+    volumes:
+      - ./docker/debezium/pix-outbox-connector.json:/connector.json:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        # Cria o conector só se ainda não existir (reexecutar é seguro).
+        if wget -q -O /dev/null http://connect:8083/connectors/pix-outbox 2>/dev/null; then
+          echo "conector pix-outbox já registrado"
+        else
+          wget -q -O - --header "Content-Type: application/json" \
+            --post-file /connector.json http://connect:8083/connectors
+          echo
+        fi
+        sleep 5
+        wget -q -O - http://connect:8083/connectors/pix-outbox/status; echo
 
 volumes:
   oracle-data:

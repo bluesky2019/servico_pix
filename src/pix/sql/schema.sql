@@ -48,6 +48,10 @@ CREATE TABLE outbox (
 
 CREATE INDEX ix_outbox_pending ON outbox (published_at, seq);
 
+-- Para o Debezium (modo CDC): o redo log passa a trazer todas as colunas da linha do outbox.
+-- Inofensivo no modo polling. Reexecutar dá ORA-32588, que é ignorado.
+ALTER TABLE outbox ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;
+
 -- Consumidores idempotentes: (consumidor, evento) só é processado uma vez.
 CREATE TABLE processed_events (
   consumer     VARCHAR2(30) NOT NULL,
