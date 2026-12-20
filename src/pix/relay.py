@@ -1,5 +1,8 @@
 """Relay do outbox: lê eventos pendentes no Oracle e publica no Kafka (polling).
 
+Com Oracle + Kafka, o caminho recomendado é o Debezium (PIX_OUTBOX_MODE=cdc). O relay fica como
+reserva (banco sem ARCHIVELOG/LogMiner) e é o que entrega os eventos na `pix demo` e nos testes.
+
 Garantia: pelo-menos-uma-vez. Um evento só é marcado como publicado depois da confirmação
 do broker; se o processo cair entre publicar e marcar, o evento sai de novo, e por isso os
 consumidores são idempotentes. Rode UMA instância do relay: com várias, use um cursor com

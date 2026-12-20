@@ -103,15 +103,18 @@ class MemoryRepo:
                 if r["seq"] in seqs:
                     r["published"] = True
 
-    def purge_outbox(self, older_than_hours: int, only_published: bool) -> int:
-        """Apaga eventos mais velhos que o prazo (em CDC o Debezium já os leu do redo log)."""
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=older_than_hours)
+    def purge_outbox(self, retention_days: int, only_published: bool) -> int:
+        """Mesma regra do Oracle, por dia: apaga os dias que terminaram há mais de `retention_days`
+        dias. No modo polling, um dia com evento não publicado fica inteiro. Devolve quantos dias saíram."""
+        limit = datetime.now(timezone.utc).date() - timedelta(days=retention_days)
         with self._lock:
-            keep = [r for r in self.outbox
-                    if r["created_at"] >= cutoff or (only_published and not r["published"])]
-            removed = len(self.outbox) - len(keep)
-            self.outbox = keep
-            return removed
+            days: dict = {}
+            for r in self.outbox:
+                days.setdefault(r["created_at"].date(), []).append(r)
+            drop = {day for day, rows in days.items()
+                    if day < limit and not (only_published and any(not r["published"] for r in rows))}
+            self.outbox = [r for r in self.outbox if r["created_at"].date() not in drop]
+            return len(drop)
 
     def pending_outbox(self) -> int:
         return sum(1 for r in self.outbox if not r["published"])

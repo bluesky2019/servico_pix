@@ -18,7 +18,7 @@ CONNECTOR = json.loads((ROOT / "docker/debezium/pix-outbox-connector.json").read
 
 def _outbox_columns() -> set[str]:
     ddl = (ROOT / "src/pix/sql/schema.sql").read_text(encoding="utf-8")
-    body = re.search(r"CREATE TABLE outbox \((.*?)\n\);", ddl, re.S).group(1)
+    body = re.search(r"CREATE TABLE outbox \((.*?)\n\)", ddl, re.S).group(1)
     return {line.split()[0].upper() for line in body.strip().splitlines() if not line.strip().startswith("CONSTRAINT")}
 
 
@@ -60,19 +60,53 @@ def test_modo_de_outbox_invalido(monkeypatch):
         Settings.from_env()
 
 
-def test_purge_no_polling_preserva_evento_nao_publicado(client, repo, bus):
+def _age(repo, seq: int, days: int) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    for r in repo.outbox:
+        if r["seq"] == seq:
+            r["created_at"] = datetime.now(timezone.utc) - timedelta(days=days)
+
+
+def test_purge_no_polling_preserva_dia_com_evento_nao_publicado(client, repo, bus):
     from pix.relay import relay_once
 
     client.post("/pix", json=pix_body(), headers={"Idempotency-Key": "a"})
     client.post("/pix", json=pix_body(amount="5.00"), headers={"Idempotency-Key": "b"})
+    _age(repo, 1, 10)
+    _age(repo, 2, 5)
     repo.mark_published([1])
-    assert repo.purge_outbox(0, only_published=True) == 1
-    assert repo.pending_outbox() == 1
+    assert repo.purge_outbox(2, only_published=True) == 1  # só o dia 100% publicado sai
+    assert [r["seq"] for r in repo.outbox] == [2]
     assert relay_once(repo, bus, "pix.payments") == 1  # o pendente ainda sai
 
 
-def test_purge_no_cdc_apaga_eventos_antigos(client, repo):
+def test_purge_no_cdc_apaga_dias_antigos_e_mantem_a_janela(client, repo):
     client.post("/pix", json=pix_body(), headers={"Idempotency-Key": "a"})
-    assert repo.purge_outbox(24, only_published=False) == 0  # recente: fica
+    client.post("/pix", json=pix_body(amount="5.00"), headers={"Idempotency-Key": "b"})
+    _age(repo, 1, 3)  # fora da janela de 2 dias
+    _age(repo, 2, 2)  # dia que terminou há menos de 2 dias: fica
+    assert repo.purge_outbox(2, only_published=False) == 1
+    assert [r["seq"] for r in repo.outbox] == [2]
     assert repo.purge_outbox(0, only_published=False) == 1
-    assert repo.outbox == []
+
+
+def test_retencao_negativa_e_recusada(monkeypatch):
+    monkeypatch.setenv("PIX_OUTBOX_RETENTION_DAYS", "-1")
+    with pytest.raises(ValueError):
+        Settings.from_env()
+
+
+def test_schema_cria_outbox_particionado_por_dia():
+    ddl = (ROOT / "src/pix/sql/schema.sql").read_text(encoding="utf-8")
+    assert "INTERVAL (NUMTODSINTERVAL(1, 'DAY'))" in ddl
+    assert "ix_outbox_pending ON outbox (published_at, seq) LOCAL" in ddl
+
+
+def test_blocos_plsql_da_limpeza():
+    from pix.repo_oracle import _plsql_blocks
+
+    blocks = _plsql_blocks("sql/outbox_purge.sql")
+    assert len(blocks) == 1
+    assert blocks[0].startswith("CREATE OR REPLACE PROCEDURE purge_outbox")
+    assert blocks[0].rstrip().endswith("END purge_outbox;")

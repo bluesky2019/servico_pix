@@ -12,6 +12,13 @@ def _bool(name: str, default: bool) -> bool:
     return default if raw is None else raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _non_negative(name: str, default: int) -> int:
+    value = int(os.getenv(name, default))
+    if value < 0:
+        raise ValueError(f"{name} não pode ser negativo: {value}")
+    return value
+
+
 def _outbox_mode(raw: str) -> str:
     mode = raw.strip().lower()
     if mode not in {"polling", "cdc"}:
@@ -32,7 +39,8 @@ class Settings:
     dlt_topic: str = "pix.payments.dlt"
     # Como o outbox chega ao Kafka: "polling" (`pix relay`) ou "cdc" (Debezium lê o redo log do Oracle).
     outbox_mode: str = "polling"
-    outbox_retention_hours: int = 24  # `pix purge-outbox` apaga eventos mais velhos que isso
+    outbox_retention_days: int = 2  # partições diárias do outbox mais velhas que isso são apagadas
+    outbox_purge_job: bool = True  # agenda a limpeza diária no Oracle (DBMS_SCHEDULER) no init-db
 
     # Domínio (valores ilustrativos de simulação, não são regras oficiais)
     ispb: str = "99999999"
@@ -64,7 +72,8 @@ class Settings:
             topic=os.getenv("PIX_TOPIC", d.topic),
             dlt_topic=os.getenv("PIX_DLT_TOPIC", d.dlt_topic),
             outbox_mode=_outbox_mode(os.getenv("PIX_OUTBOX_MODE", d.outbox_mode)),
-            outbox_retention_hours=int(os.getenv("PIX_OUTBOX_RETENTION_HOURS", d.outbox_retention_hours)),
+            outbox_retention_days=_non_negative("PIX_OUTBOX_RETENTION_DAYS", d.outbox_retention_days),
+            outbox_purge_job=_bool("PIX_OUTBOX_PURGE_JOB", d.outbox_purge_job),
             ispb=os.getenv("PIX_ISPB", d.ispb),
             timezone=os.getenv("PIX_TZ", d.timezone),
             night_limit=Decimal(os.getenv("PIX_NIGHT_LIMIT", str(d.night_limit))),
