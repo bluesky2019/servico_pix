@@ -144,7 +144,15 @@ docker exec -e ORACLE_CDC=true pix-oracle /container-entrypoint-initdb.d/01_cdc_
 2. Espere `outbox_pending` (painel ou `GET /stats`) chegar a 0 e pare o relay.
 3. Reinicie a API e os consumidores com `PIX_OUTBOX_MODE=cdc`.
 
-**Limpeza do outbox.** Em CDC, `published_at` não é mais preenchido (o painel mostra "CDC" no lugar dos pendentes) e a tabela só cresce. Agende `python -m pix purge-outbox` (padrão: apaga eventos com mais de `PIX_OUTBOX_RETENTION_HOURS=24` horas). No modo polling o mesmo comando apaga só os já publicados.
+**Limpeza do outbox: uma partição por dia + job no próprio Oracle.** A tabela `outbox` é particionada por dia (`INTERVAL`): o Oracle cria a partição do dia sozinho no primeiro `INSERT`. Todo dia às 3h, o job `PIX_PURGE_OUTBOX` (`DBMS_SCHEDULER`, criado pelo `init-db`) chama a procedure [`purge_outbox`](src/pix/sql/outbox_purge.sql), que faz `DROP PARTITION` dos dias que terminaram há mais de `PIX_OUTBOX_RETENTION_DAYS` dias (padrão 2: no dia 20 ficam 18, 19 e 20).
+
+- **Por que partição e não `DELETE`:** apagar um dia inteiro custa o mesmo com mil ou com dez milhões de eventos. Um `DELETE` em lote gera uma entrada de redo por linha, que enche a área de archive logs e que o LogMiner precisa ler (e descartar) mesmo com `skipped.operations`. `DROP PARTITION` é uma operação de DDL, sem linha a linha.
+- **Por que o job fica no Oracle:** não depende de cron, Airflow ou de um processo Python estar de pé, e o histórico fica em `USER_SCHEDULER_JOB_RUN_DETAILS`.
+- **Modo polling:** o job pula o dia que ainda tiver evento não publicado. **Modo CDC:** apaga direto, porque o Debezium lê o redo log, não a tabela.
+- `python -m pix purge-outbox [--retention-days N]` roda a mesma procedure na hora (para testar ou se o job estiver desligado com `PIX_OUTBOX_PURGE_JOB=false`). Rode `init-db` de novo depois de mudar `PIX_OUTBOX_MODE` ou a retenção: ele recria o job com os valores atuais.
+- Em CDC, `published_at` não é preenchido (o painel mostra "CDC" no lugar dos pendentes).
+
+**Migrar um outbox sem partição.** Bancos criados antes desta versão têm o `outbox` sem partição, e o `init-db` para com uma mensagem em vez de converter sozinho. O motivo foi testado: `ALTER TABLE outbox MODIFY PARTITION BY ... ONLINE` copia as linhas, e o Debezium 3.8 não consegue ler essa cópia no redo log (com `online_catalog`, "unable to re-construct the SQL"; com `redo_log_catalog`, o parser não aceita o DDL). A task do conector falha e para. Em desenvolvimento, recrie o banco (`docker compose --profile cdc down -v`). Num banco que importa: pare a API, espere o conector (ou o relay) zerar o atraso, apague o conector, recrie a tabela com o DDL de `schema.sql`, rode `init-db` e registre o conector de novo (ele começa sem snapshot, então nada sai duplicado).
 
 **Para acompanhar em produção:** o atraso do conector (métrica JMX `MilliSecondsBehindSource`), o espaço da área de archive logs (o Oracle para se ela encher) e o estado em `GET /connectors/pix-outbox/status`. O Debezium entrega pelo-menos-uma-vez: depois de uma queda do Connect, alguns eventos podem sair de novo, e a idempotência dos consumidores cobre isso.
 
@@ -182,6 +190,8 @@ docs/               diagrama e pesquisa
 
 **Verificado** no desenvolvimento: os 24 testes e o `pix demo` passam; a API sobe e responde (backend em memória); o código compila; `python-oracledb` 26.2, `confluent-kafka` 2.16, FastAPI e scikit-learn instalam e importam.
 
+**Outbox particionado executado com Docker** (dez/2026), banco novo, Debezium 3.8 em `online_catalog`: o `CREATE TABLE` particionado passou pelo conector; 12 Pix viraram 12 mensagens; o job `PIX_PURGE_OUTBOX` apagou as partições de 3, 4 e 5 dias atrás e manteve as de 2 dias e de hoje, sem gerar mensagem e com o conector em `RUNNING`; um Pix depois da limpeza saiu normalmente; no modo polling, o `purge-outbox` pulou o dia com evento pendente e apagou depois que ele foi publicado; o `pix relay` publicou e marcou eventos na tabela particionada. A conversão `ONLINE` de uma tabela antiga derrubou a task do conector (veja "Migrar um outbox sem partição").
+
 **Modo CDC executado com Docker** (dez/2026): `gvenzl/oracle-free:23-slim` com o script de preparo, `apache/kafka` 4.3.1, Debezium 3.8.0.Final. O `init-db`, a API, os quatro consumidores e o `pix simulate` rodaram contra Oracle e Kafka reais: 12 pagamentos geraram 12 mensagens em `pix.payments` com chave e headers corretos, nenhuma na DLT, cerca de 3 s do commit ao lançamento no ledger; depois de reiniciar o Connect, um novo Pix saiu uma vez só; o `purge-outbox` não gerou mensagens. A imagem do Connect foi montada com o mesmo plugin do Dockerfile, mas o download dentro do `docker build` não foi exercitado (rede restrita), só o SHA-1.
 
 **Ainda NÃO executado contra infraestrutura real** (o ambiente de desenvolvimento não tinha Docker): o `docker-compose.yml` (tags, healthchecks e listeners), o `repo_oracle.py` e o `schema.sql` num Oracle de verdade, e o fluxo com um broker Kafka real. Antes de confiar, rode a opção B e corrija o que aparecer. Pontos que merecem atenção:
@@ -192,12 +202,26 @@ docs/               diagrama e pesquisa
 - eventos de um mesmo pagador são serializados pelo lock da conta; se a entrega de um evento falhar e outro posterior passar, a ordem por pagador pode inverter no Kafka (os consumidores atuais toleram isso; um consumidor que dependa de ordem estrita precisa de tratamento extra);
 - o score do IsolationForest é treinado em dados **sintéticos** e **não é calibrado**: serve para ordenar casos, não para decidir.
 
-## Próximos passos sugeridos
+## Roadmap
 
-- Com o CDC no lugar: decidir se o relay por polling sai de vez e mover a limpeza do outbox para um job agendado (ou particionar a tabela por dia).
-- Schema Registry (Avro/Protobuf) e versionamento de eventos.
-- Testes de integração com `testcontainers` (Oracle + Kafka).
-- Métricas, tracing (OpenTelemetry) e avaliação contínua do modelo.
+**Decisão (dez/2026): o relay por polling fica, como reserva.** Com o CDC funcionando, ele não é mais o caminho recomendado para Oracle + Kafka, mas sai caro removê-lo e barato mantê-lo:
+
+- é o que faz a `pix demo` e os testes rodarem sem Docker (o `relay_once` entrega os eventos no barramento em processo);
+- é o plano B quando o banco não pode ter `ARCHIVELOG`/LogMiner (por exemplo, um Oracle gerenciado sem esses privilégios) ou quando o Connect estiver fora do ar por muito tempo;
+- são cerca de 50 linhas, e o `pix relay` se recusa a subir com `PIX_OUTBOX_MODE=cdc`, então não há risco de publicar em dobro por engano.
+
+Reavaliar se ninguém usar o modo polling fora da demo durante dois ciclos: aí ele vira só o barramento em processo.
+
+| Quando | Item | Situação |
+|---|---|---|
+| Feito | Debezium (CDC) publicando o outbox | **Concluído** (PR #1) |
+| Feito | Outbox particionado por dia + limpeza por job no Oracle; relay mantido como reserva | **Concluído** |
+| Agora | Testes de integração com `testcontainers` (Oracle + Kafka + Connect), para pegar regressões como a da conversão `ONLINE` no CI | Não iniciado |
+| Próximo | Schema Registry (Avro/Protobuf) e versionamento de eventos | Não iniciado |
+| Próximo | Métricas e alertas do CDC: atraso do conector, área de archive logs, falha do job de limpeza | Não iniciado |
+| Depois | Tracing (OpenTelemetry) ponta a ponta e avaliação contínua do modelo | Não iniciado |
+
+**Riscos e dependências:** os testes de integração dependem de imagens Oracle grandes no CI (avaliar tempo de execução e cache); o Schema Registry muda o contrato dos consumidores e deve vir depois dos testes de integração.
 
 ## Licença
 

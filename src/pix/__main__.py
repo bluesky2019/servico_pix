@@ -70,13 +70,14 @@ def cmd_relay(settings: Settings, _args) -> None:
 
 
 def cmd_purge_outbox(settings: Settings, args) -> None:
+    """Roda agora a mesma limpeza do job diário (útil para testar ou sem DBMS_SCHEDULER)."""
     from .repo_base import build_repo
 
-    hours = args.older_than_hours if args.older_than_hours is not None else settings.outbox_retention_hours
+    days = args.retention_days if args.retention_days is not None else settings.outbox_retention_days
     only_published = settings.outbox_mode == "polling"
-    n = build_repo(settings).purge_outbox(hours, only_published)
-    print(f"{n} eventos removidos do outbox (mais de {hours} h"
-          f"{', só os já publicados' if only_published else ''}).")
+    n = build_repo(settings).purge_outbox(days, only_published)
+    print(f"{n} partições diárias removidas do outbox (retenção de {days} dias"
+          f"{', só dias sem evento pendente' if only_published else ''}).")
 
 
 def cmd_consumer(settings: Settings, args) -> None:
@@ -150,9 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--host", default="127.0.0.1")
     a.add_argument("--port", type=int, default=8000)
     sub.add_parser("relay", help="publica o outbox no Kafka")
-    po = sub.add_parser("purge-outbox", help="apaga eventos antigos do outbox (rode periodicamente)")
-    po.add_argument("--older-than-hours", type=int, default=None,
-                    help="padrão: PIX_OUTBOX_RETENTION_HOURS (24)")
+    po = sub.add_parser("purge-outbox", help="apaga agora as partições antigas do outbox (o job diário já faz isso)")
+    po.add_argument("--retention-days", type=int, default=None,
+                    help="padrão: PIX_OUTBOX_RETENTION_DAYS (2)")
     c = sub.add_parser("consumer", help="consome o tópico para um grupo")
     c.add_argument("--group", choices=sorted(HANDLERS), required=True)
     s = sub.add_parser("simulate", help="dispara cenários contra a API")

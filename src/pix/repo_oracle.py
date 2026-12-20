@@ -32,7 +32,27 @@ oracledb.defaults.fetch_lobs = False
 _UNIQUE_VIOLATION = 1  # ORA-00001
 _NAME_IN_USE = 955  # ORA-00955
 _SUPPLEMENTAL_LOG_EXISTS = 32588  # ORA-32588 (log suplementar da tabela já configurado)
-_IGNORABLE_DDL = {_NAME_IN_USE, _SUPPLEMENTAL_LOG_EXISTS}
+# ORA-14016: índice LOCAL sobre um outbox antigo, ainda sem partição. O índice já existe ali e
+# vira LOCAL na conversão feita por _ensure_outbox_partitioned, logo em seguida.
+_LOCAL_INDEX_ON_PLAIN_TABLE = 14016
+_IGNORABLE_DDL = {_NAME_IN_USE, _SUPPLEMENTAL_LOG_EXISTS, _LOCAL_INDEX_ON_PLAIN_TABLE}
+_JOB_NOT_FOUND = 27475  # ORA-27475 (job inexistente ao tentar removê-lo)
+_PURGE_JOB = "PIX_PURGE_OUTBOX"
+
+
+def _plsql_blocks(path: str) -> list[str]:
+    """Separa um arquivo SQL em blocos terminados por uma linha com só "/"."""
+    text = resources.files("pix").joinpath(path).read_text(encoding="utf-8")
+    blocks, current = [], []
+    for line in text.splitlines():
+        if line.strip() == "/":
+            block = "\n".join(current).strip()
+            if block:
+                blocks.append(block)
+            current = []
+        elif current or not line.lstrip().startswith("--"):
+            current.append(line)
+    return blocks
 
 
 def _ora_code(exc: Exception) -> int | None:
@@ -82,6 +102,49 @@ class OracleRepo:
                 except oracledb.DatabaseError as exc:
                     if _ora_code(exc) not in _IGNORABLE_DDL:
                         raise
+            self._ensure_outbox_partitioned(cur)
+            for block in _plsql_blocks("sql/outbox_purge.sql"):
+                cur.execute(block)
+            self._schedule_outbox_purge(cur)
+
+    @staticmethod
+    def _ensure_outbox_partitioned(cur) -> None:
+        """Recusa seguir com um outbox antigo, sem partição (criado antes da limpeza por partição).
+
+        Não convertemos sozinhos: `ALTER TABLE ... MODIFY PARTITION BY ... ONLINE` copia as linhas
+        e o Debezium não consegue ler essa cópia no redo log (a task falha e para). Testado com
+        Debezium 3.8 nas estratégias online_catalog e redo_log_catalog.
+        """
+        cur.execute("SELECT COUNT(*) FROM user_part_tables WHERE table_name = 'OUTBOX'")
+        if cur.fetchone()[0]:
+            return
+        raise RuntimeError(
+            "A tabela OUTBOX existe sem partição por dia. Em desenvolvimento, recrie o banco "
+            "(docker compose down -v). Em um banco que importa, siga 'Migrar um outbox sem "
+            "partição' no README."
+        )
+
+    def _schedule_outbox_purge(self, cur) -> None:
+        """Job diário no próprio Oracle (DBMS_SCHEDULER), recriado a cada init-db com a config atual."""
+        s = self.settings
+        try:
+            cur.callproc("DBMS_SCHEDULER.DROP_JOB", [_PURGE_JOB, True])
+        except oracledb.DatabaseError as exc:
+            if _ora_code(exc) != _JOB_NOT_FOUND:
+                raise
+        if not s.outbox_purge_job:
+            return
+        only_published = 1 if s.outbox_mode == "polling" else 0
+        cur.callproc("DBMS_SCHEDULER.CREATE_JOB", keyword_parameters={
+            "job_name": _PURGE_JOB,
+            "job_type": "PLSQL_BLOCK",
+            # Valores inteiros vindos da configuração (validados como int), nunca texto livre.
+            "job_action": (f"DECLARE n NUMBER; BEGIN purge_outbox({int(s.outbox_retention_days)}, "
+                           f"{only_published}, n); END;"),
+            "repeat_interval": "FREQ=DAILY;BYHOUR=3;BYMINUTE=0",
+            "enabled": True,
+            "comments": "Apaga partições antigas do outbox (servico_pix)",
+        })
 
     def seed_demo(self) -> None:
         with self.pool.acquire() as conn, conn.cursor() as cur:
@@ -208,20 +271,16 @@ class OracleRepo:
                             [{"s": s} for s in seqs])
             conn.commit()
 
-    def purge_outbox(self, older_than_hours: int, only_published: bool) -> int:
-        """Apaga eventos com mais de `older_than_hours` horas. No modo polling, só os já publicados.
+    def purge_outbox(self, retention_days: int, only_published: bool) -> int:
+        """Apaga as partições diárias com mais de `retention_days` dias; devolve quantas saíram.
 
-        No modo CDC o Debezium lê o INSERT do redo log; a linha não é mais necessária depois
-        disso. O DELETE gera eventos de remoção que o conector descarta (`skipped.operations`).
+        Mesmo código do job agendado (procedure `purge_outbox`). No modo polling, uma partição
+        com evento ainda não publicado fica. Em CDC o Debezium já leu os INSERTs do redo log.
         """
-        # Compara no relógio do próprio banco (created_at usa DEFAULT SYSTIMESTAMP).
-        sql = "DELETE FROM outbox WHERE created_at < SYSTIMESTAMP - NUMTODSINTERVAL(:h, 'HOUR')"
-        if only_published:
-            sql += " AND published_at IS NOT NULL"
         with self.pool.acquire() as conn, conn.cursor() as cur:
-            cur.execute(sql, h=older_than_hours)
-            conn.commit()
-            return cur.rowcount
+            dropped = cur.var(int)
+            cur.callproc("purge_outbox", [retention_days, 1 if only_published else 0, dropped])
+            return int(dropped.getvalue())
 
     # ---- consumidores idempotentes: efeito + registro na MESMA transação
     def _once(self, cur, consumer: str, event_id: str) -> bool:

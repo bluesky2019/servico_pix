@@ -35,6 +35,9 @@ CREATE TABLE payments (
 CREATE INDEX ix_payments_payer_ts ON payments (payer_account_id, created_at);
 
 -- Outbox transacional: o evento nasce na MESMA transação do débito/crédito.
+-- Uma partição por dia (criada sozinha no primeiro INSERT do dia): a limpeza vira
+-- DROP PARTITION, sem DELETE linha a linha (veja sql/outbox_purge.sql).
+-- Tabelas antigas, sem partição, são convertidas pelo `pix init-db` (ALTER TABLE ... ONLINE).
 CREATE TABLE outbox (
   seq          NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   event_id     VARCHAR2(36) NOT NULL,
@@ -44,9 +47,11 @@ CREATE TABLE outbox (
   created_at   TIMESTAMP DEFAULT SYSTIMESTAMP NOT NULL,
   published_at TIMESTAMP,
   CONSTRAINT ck_outbox_json CHECK (payload IS JSON)
-);
+)
+PARTITION BY RANGE (created_at) INTERVAL (NUMTODSINTERVAL(1, 'DAY'))
+  (PARTITION p_inicial VALUES LESS THAN (TIMESTAMP '2026-01-01 00:00:00'));
 
-CREATE INDEX ix_outbox_pending ON outbox (published_at, seq);
+CREATE INDEX ix_outbox_pending ON outbox (published_at, seq) LOCAL;
 
 -- Para o Debezium (modo CDC): o redo log passa a trazer todas as colunas da linha do outbox.
 -- Inofensivo no modo polling. Reexecutar dá ORA-32588, que é ignorado.

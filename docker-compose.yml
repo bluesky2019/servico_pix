@@ -26,8 +26,8 @@ services:
       test: ["CMD", "healthcheck.sh"]
       interval: 10s
       timeout: 5s
-      retries: 20
-      start_period: 30s
+      retries: 30
+      start_period: 180s   # o 1º start com ORACLE_CDC=true reinicia o banco para ligar o ARCHIVELOG
 
   kafka:
     # Para fixar: KAFKA_IMAGE=apache/kafka:4.4.0 (a existência dessa tag não foi confirmada; teste).
